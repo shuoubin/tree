@@ -1,0 +1,292 @@
+import Foundation
+
+// MARK: - Timer
+
+public enum TimerPhase: String, Codable, Sendable {
+    case idle
+    case focus
+    case shortBreak
+    case longBreak
+
+    public var isBreak: Bool {
+        self == .shortBreak || self == .longBreak
+    }
+}
+
+public struct TimerState: Codable, Equatable, Sendable {
+    /// Current phase. `.idle` means no timer is active.
+    public var phase: TimerPhase
+    /// Task being focused. Retained through the following break so the UI can say
+    /// what the last branch was grown for.
+    public var taskID: UUID?
+    public var taskTitle: String?
+    public var totalSeconds: Int
+    /// Stored remaining seconds when the timer is not counting (paused / waiting break).
+    public var remainingSeconds: Int
+    /// When non-nil the timer is counting down to this instant. This is the source
+    /// of truth while running, so sleeping the Mac never makes the clock drift.
+    public var endDate: Date?
+    /// When the current focus run started (kept across pauses).
+    public var focusStartedAt: Date?
+    /// Completed focus runs since the last long break.
+    public var cycleCount: Int
+    /// A break that has been suggested after focus, but not started yet.
+    public var breakReady: Bool
+
+    public init(
+        phase: TimerPhase = .idle,
+        taskID: UUID? = nil,
+        taskTitle: String? = nil,
+        totalSeconds: Int = 0,
+        remainingSeconds: Int = 0,
+        endDate: Date? = nil,
+        focusStartedAt: Date? = nil,
+        cycleCount: Int = 0,
+        breakReady: Bool = false
+    ) {
+        self.phase = phase
+        self.taskID = taskID
+        self.taskTitle = taskTitle
+        self.totalSeconds = totalSeconds
+        self.remainingSeconds = remainingSeconds
+        self.endDate = endDate
+        self.focusStartedAt = focusStartedAt
+        self.cycleCount = cycleCount
+        self.breakReady = breakReady
+    }
+
+    public var isRunning: Bool { endDate != nil }
+    public var isPaused: Bool { phase != .idle && endDate == nil && !breakReady }
+    public var isWaitingForBreak: Bool { phase.isBreak && breakReady }
+
+    /// Seconds left at a given instant. Uses the absolute end date while running.
+    public func remaining(at date: Date) -> Int {
+        if let endDate {
+            return max(0, Int(ceil(endDate.timeIntervalSince(date))))
+        }
+        return max(0, remainingSeconds)
+    }
+}
+
+// MARK: - Tasks & records
+
+public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var estimatedPomodoros: Int
+    public var completedPomodoros: Int
+    public var isCompleted: Bool
+    public var createdAt: Date
+    public var completedAt: Date?
+    /// Each branch can have its own countdown length. Nil means "use the
+    /// default from Settings" (keeps older data files compatible).
+    public var minutesPerBranch: Int?
+
+    public init(
+        id: UUID = UUID(),
+        title: String,
+        estimatedPomodoros: Int = 1,
+        completedPomodoros: Int = 0,
+        isCompleted: Bool = false,
+        createdAt: Date = Date(),
+        completedAt: Date? = nil,
+        minutesPerBranch: Int? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.estimatedPomodoros = estimatedPomodoros
+        self.completedPomodoros = completedPomodoros
+        self.isCompleted = isCompleted
+        self.createdAt = createdAt
+        self.completedAt = completedAt
+        self.minutesPerBranch = minutesPerBranch
+    }
+
+    public var remainingPomodoros: Int {
+        max(0, estimatedPomodoros - completedPomodoros)
+    }
+
+    /// Countdown length for one branch, falling back to the current default.
+    public func effectiveBranchMinutes(defaultValue: Int) -> Int {
+        max(1, minutesPerBranch ?? defaultValue)
+    }
+}
+
+public struct FocusRecord: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var taskID: UUID?
+    public var taskTitle: String
+    public var startedAt: Date
+    public var endedAt: Date
+    public var plannedSeconds: Int
+    public var actualSeconds: Int
+    /// True when the countdown reached zero. Early finishes are still recorded,
+    /// but only complete runs are counted as a fully grown branch.
+    public var completed: Bool
+
+    public init(
+        id: UUID = UUID(),
+        taskID: UUID?,
+        taskTitle: String,
+        startedAt: Date,
+        endedAt: Date,
+        plannedSeconds: Int,
+        actualSeconds: Int,
+        completed: Bool
+    ) {
+        self.id = id
+        self.taskID = taskID
+        self.taskTitle = taskTitle
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.plannedSeconds = plannedSeconds
+        self.actualSeconds = actualSeconds
+        self.completed = completed
+    }
+
+    public var minutes: Int {
+        max(0, actualSeconds / 60)
+    }
+}
+
+public struct DayFocusStat: Identifiable, Sendable {
+    public let date: Date
+    public let seconds: Int
+
+    public var id: Date { date }
+    public var minutes: Int { seconds / 60 }
+}
+
+// MARK: - Settings
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var focusMinutes: Int
+    public var shortBreakMinutes: Int
+    public var longBreakMinutes: Int
+    public var longBreakEvery: Int
+    public var autoStartBreak: Bool
+    public var soundEnabled: Bool
+    public var notificationEnabled: Bool
+
+    public var showTimerInMenuBar: Bool
+    public var showTaskInMenuBar: Bool
+    public var showTodayInMenuBar: Bool
+
+    public var showDockIcon: Bool
+    public var showTopTabWhenMenuBarFull: Bool
+
+    public init() {
+        focusMinutes = 25
+        shortBreakMinutes = 5
+        longBreakMinutes = 15
+        longBreakEvery = 4
+        autoStartBreak = false
+        soundEnabled = true
+        notificationEnabled = true
+
+        showTimerInMenuBar = true
+        showTaskInMenuBar = false
+        showTodayInMenuBar = true
+
+        showDockIcon = true
+        showTopTabWhenMenuBarFull = true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case focusMinutes, shortBreakMinutes, longBreakMinutes, longBreakEvery
+        case autoStartBreak, soundEnabled, notificationEnabled
+        case showTimerInMenuBar, showTaskInMenuBar, showTodayInMenuBar
+        case showDockIcon, showTopTabWhenMenuBarFull
+    }
+
+    /// Tolerant decoding keeps older local data files usable after an update.
+    public init(from decoder: Decoder) throws {
+        let defaults = AppSettings()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        focusMinutes = try c.decodeIfPresent(Int.self, forKey: .focusMinutes) ?? defaults.focusMinutes
+        shortBreakMinutes = try c.decodeIfPresent(Int.self, forKey: .shortBreakMinutes) ?? defaults.shortBreakMinutes
+        longBreakMinutes = try c.decodeIfPresent(Int.self, forKey: .longBreakMinutes) ?? defaults.longBreakMinutes
+        longBreakEvery = try c.decodeIfPresent(Int.self, forKey: .longBreakEvery) ?? defaults.longBreakEvery
+        autoStartBreak = try c.decodeIfPresent(Bool.self, forKey: .autoStartBreak) ?? defaults.autoStartBreak
+        soundEnabled = try c.decodeIfPresent(Bool.self, forKey: .soundEnabled) ?? defaults.soundEnabled
+        notificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationEnabled) ?? defaults.notificationEnabled
+        showTimerInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showTimerInMenuBar) ?? defaults.showTimerInMenuBar
+        showTaskInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showTaskInMenuBar) ?? defaults.showTaskInMenuBar
+        showTodayInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showTodayInMenuBar) ?? defaults.showTodayInMenuBar
+        showDockIcon = try c.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? defaults.showDockIcon
+        showTopTabWhenMenuBarFull = try c.decodeIfPresent(Bool.self, forKey: .showTopTabWhenMenuBarFull) ?? defaults.showTopTabWhenMenuBarFull
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(focusMinutes, forKey: .focusMinutes)
+        try c.encode(shortBreakMinutes, forKey: .shortBreakMinutes)
+        try c.encode(longBreakMinutes, forKey: .longBreakMinutes)
+        try c.encode(longBreakEvery, forKey: .longBreakEvery)
+        try c.encode(autoStartBreak, forKey: .autoStartBreak)
+        try c.encode(soundEnabled, forKey: .soundEnabled)
+        try c.encode(notificationEnabled, forKey: .notificationEnabled)
+        try c.encode(showTimerInMenuBar, forKey: .showTimerInMenuBar)
+        try c.encode(showTaskInMenuBar, forKey: .showTaskInMenuBar)
+        try c.encode(showTodayInMenuBar, forKey: .showTodayInMenuBar)
+        try c.encode(showDockIcon, forKey: .showDockIcon)
+        try c.encode(showTopTabWhenMenuBarFull, forKey: .showTopTabWhenMenuBarFull)
+    }
+}
+
+// MARK: - Persistence envelope
+
+public struct PersistedState: Codable, Sendable {
+    public var schemaVersion: Int
+    public var tasks: [TaskItem]
+    public var records: [FocusRecord]
+    public var settings: AppSettings
+    public var timer: TimerState
+    public var selectedTaskID: UUID?
+
+    public init(
+        schemaVersion: Int = 1,
+        tasks: [TaskItem],
+        records: [FocusRecord],
+        settings: AppSettings,
+        timer: TimerState,
+        selectedTaskID: UUID?
+    ) {
+        self.schemaVersion = schemaVersion
+        self.tasks = tasks
+        self.records = records
+        self.settings = settings
+        self.timer = timer
+        self.selectedTaskID = selectedTaskID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, tasks, records, settings, timer, selectedTaskID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        tasks = try c.decodeIfPresent([TaskItem].self, forKey: .tasks) ?? []
+        records = try c.decodeIfPresent([FocusRecord].self, forKey: .records) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        timer = try c.decodeIfPresent(TimerState.self, forKey: .timer) ?? TimerState()
+        selectedTaskID = try c.decodeIfPresent(UUID.self, forKey: .selectedTaskID)
+    }
+}
+
+public enum StoreEvent: Equatable, Sendable {
+    case focusCompleted(
+        taskTitle: String,
+        completed: Bool,
+        isEarly: Bool,
+        completedBranches: Int,
+        estimatedBranches: Int
+    )
+    case taskCompleted(taskTitle: String)
+    case breakCompleted(wasLong: Bool)
+    case focusStarted
+    case breakStarted
+    case paused
+    case resumed
+}

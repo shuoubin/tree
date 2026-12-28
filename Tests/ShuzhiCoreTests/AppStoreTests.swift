@@ -1,0 +1,480 @@
+import Foundation
+import Testing
+@testable import ShuzhiCore
+
+@Suite("AppStore")
+@MainActor
+struct AppStoreTests {
+    private let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func makeStore(launchDate: Date? = nil) -> (store: AppStore, dir: URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shuzhi-tests-\(UUID().uuidString)", isDirectory: true)
+        let store = AppStore(
+            storage: InMemoryStateStore(),
+            tickerEnabled: false,
+            launchDate: launchDate ?? base
+        )
+        return (store, dir)
+    }
+
+    private func makeTask(_ store: AppStore, _ title: String = "读书", estimate: Int = 2) -> TaskItem {
+        let task = store.addTask(title: title, estimatedPomodoros: estimate)
+        #expect(task != nil)
+        return task!
+    }
+
+    private func cleanup(_ dir: URL) {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    @Test func focusCompletionRecordsSessionAndSuggestsBreak() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        #expect(store.startFocus(taskID: task.id, at: base))
+        #expect(store.timer.phase == .focus)
+        #expect(store.remainingSeconds == 1500)
+
+        store.tick(at: base.addingTimeInterval(1500.2))
+
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.completed == true)
+        #expect(store.records.first?.actualSeconds == 1500)
+        #expect(store.records.first?.taskTitle == "读书")
+        #expect(store.tasks.first?.completedPomodoros == 1)
+        #expect(store.timer.phase == .shortBreak)
+        #expect(store.timer.breakReady)
+        #expect(store.timer.endDate == nil)
+        #expect(store.timer.totalSeconds == 300)
+        #expect(store.timer.cycleCount == 1)
+        #expect(store.todayFocusSeconds == 1500)
+        #expect(store.completedBranches == 1)
+    }
+
+    @Test func pauseAndResumeKeepsCountdownConsistent() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+
+        store.pause(at: base.addingTimeInterval(600))
+        #expect(store.remainingSeconds == 900)
+        #expect(store.timer.isPaused)
+        #expect(store.timer.endDate == nil)
+
+        store.tick(at: base.addingTimeInterval(1200))
+        #expect(store.remainingSeconds == 900)
+        #expect(store.timer.phase == .focus)
+
+        store.resume(at: base.addingTimeInterval(1200))
+        #expect(store.timer.endDate == base.addingTimeInterval(2100))
+        store.tick(at: base.addingTimeInterval(2100.3))
+
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.actualSeconds == 1500)
+        #expect(store.timer.phase == .shortBreak)
+    }
+
+    @Test func earlyFinishRecordsActualTimeWithoutGrowingBranch() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+
+        store.finishFocusEarly(at: base.addingTimeInterval(300))
+
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.completed == false)
+        #expect(store.records.first?.actualSeconds == 300)
+        #expect(store.tasks.first?.completedPomodoros == 0)
+        #expect(store.timer.phase == .shortBreak)
+        #expect(store.timer.breakReady)
+        #expect(store.timer.cycleCount == 0)
+        #expect(store.completedBranches == 0)
+        #expect(store.todayFocusSeconds == 300)
+    }
+
+    @Test func autoStartBreakAndBreakCompletion() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        var settings = store.settings
+        settings.autoStartBreak = true
+        store.updateSettings(settings)
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+        let completedAt = base.addingTimeInterval(1500.2)
+
+        store.tick(at: completedAt)
+
+        #expect(store.timer.phase == .shortBreak)
+        #expect(!store.timer.breakReady)
+        #expect(store.timer.endDate == completedAt.addingTimeInterval(300))
+        #expect(store.remainingSeconds == 300)
+
+        store.tick(at: completedAt.addingTimeInterval(300.2))
+        #expect(store.timer.phase == .idle)
+        #expect(store.timer.cycleCount == 1)
+        #expect(store.records.count == 1)
+    }
+
+    @Test func longBreakCycleAndSkip() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        var settings = store.settings
+        settings.longBreakEvery = 2
+        settings.longBreakMinutes = 20
+        store.updateSettings(settings)
+        let task = makeTask(store, estimate: 4)
+
+        _ = store.startFocus(taskID: task.id, at: base)
+        store.tick(at: base.addingTimeInterval(1501))
+        #expect(store.timer.phase == .shortBreak)
+        store.skipBreak(at: base.addingTimeInterval(1510))
+        #expect(store.timer.phase == .idle)
+
+        _ = store.startFocus(taskID: task.id, at: base.addingTimeInterval(1600))
+        store.tick(at: base.addingTimeInterval(3101))
+        #expect(store.timer.phase == .longBreak)
+        #expect(store.timer.totalSeconds == 1200)
+        #expect(store.timer.cycleCount == 2)
+
+        store.startBreak(at: base.addingTimeInterval(3110))
+        #expect(store.timer.endDate == base.addingTimeInterval(3110 + 1200))
+        store.tick(at: base.addingTimeInterval(4311))
+        #expect(store.timer.phase == .idle)
+        #expect(store.timer.cycleCount == 0)
+        #expect(store.tasks.first?.completedPomodoros == 2)
+    }
+
+    @Test func extendFocusMovesEndDateAndTotal() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+        store.extendFocus(by: 300, at: base.addingTimeInterval(10))
+
+        #expect(store.timer.totalSeconds == 1800)
+        #expect(store.timer.endDate == base.addingTimeInterval(1800))
+        store.tick(at: base.addingTimeInterval(1700))
+        #expect(store.timer.phase == .focus)
+        store.tick(at: base.addingTimeInterval(1801))
+        #expect(store.timer.phase == .shortBreak)
+    }
+
+    @Test func persistenceRestoresRunningTimerAndReconcilesMissedFinish() {
+        let storage = InMemoryStateStore()
+        let first = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
+        let task = makeTask(first)
+        _ = first.startFocus(taskID: task.id, at: base)
+        first.saveNow()
+
+        // Reopen while the run is still in progress.
+        let second = AppStore(storage: storage, tickerEnabled: false, launchDate: base.addingTimeInterval(600))
+        #expect(second.timer.phase == .focus)
+        #expect(second.remainingSeconds == 900)
+        #expect(second.records.count == 0)
+        #expect(second.tasks.first?.title == "读书")
+
+        // Reopen after the original run would have ended.
+        let third = AppStore(storage: storage, tickerEnabled: false, launchDate: base.addingTimeInterval(2000))
+        #expect(third.records.count == 1)
+        #expect(third.records.first?.completed == true)
+        #expect(third.timer.phase == .shortBreak)
+        #expect(third.timer.breakReady)
+        #expect(third.tasks.first?.completedPomodoros == 1)
+    }
+
+    @Test func taskPlanningSelectionAndCompletion() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let first = makeTask(store, "写周报", estimate: 2)
+        let second = makeTask(store, "复习英语", estimate: 3)
+
+        #expect(store.selectedTaskID == first.id)
+        store.selectTask(second.id)
+        #expect(store.selectedTaskID == second.id)
+
+        store.toggleTaskCompletion(second.id, at: base)
+        #expect(store.selectedTaskID == first.id)
+        #expect(store.sortedTasks.last?.id == second.id)
+
+        _ = store.startFocus(taskID: first.id, at: base)
+        #expect(store.startFocus(taskID: second.id, at: base) == false)
+        store.deleteTask(first.id)
+        #expect(store.timer.taskTitle == "写周报")
+    }
+
+    @Test func streakAndLastSevenDays() {
+        let calendar = Calendar.current
+        let day1 = calendar.startOfDay(for: base).addingTimeInterval(9 * 3600)
+        let day2 = calendar.startOfDay(for: base.addingTimeInterval(86_400)).addingTimeInterval(10 * 3600)
+        let (store, dir) = makeStore(launchDate: day1)
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+
+        _ = store.startFocus(taskID: task.id, at: day1)
+        store.tick(at: day1.addingTimeInterval(1501))
+        store.skipBreak(at: day1.addingTimeInterval(1510))
+
+        _ = store.startFocus(taskID: task.id, at: day2)
+        store.tick(at: day2.addingTimeInterval(1501))
+
+        #expect(store.streakDays == 2)
+        let days = store.lastDays(7)
+        #expect(days.count == 7)
+        #expect(days.last?.seconds == 1500)
+        #expect(days[days.count - 2].seconds == 1500)
+        #expect(store.weeklyFocusSeconds == 3000)
+        #expect(store.completedBranches == 2)
+    }
+
+    @Test func clearAllDataKeepsSettings() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+        store.tick(at: base.addingTimeInterval(1501))
+        var settings = store.settings
+        settings.focusMinutes = 45
+        store.updateSettings(settings)
+
+        store.clearAllData(at: base.addingTimeInterval(2000))
+
+        #expect(store.tasks.isEmpty)
+        #expect(store.records.isEmpty)
+        #expect(store.timer.phase == .idle)
+        #expect(store.settings.focusMinutes == 45)
+    }
+
+    @Test func perTaskDurationControlsCountdownAndRecord() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = store.addTask(title: "写报告", estimatedPomodoros: 2, minutesPerBranch: 40)!
+        #expect(task.minutesPerBranch == 40)
+        #expect(store.selectedTaskMinutesPerBranch == 40)
+        #expect(store.displaySeconds == 2400)
+
+        store.startFocus(taskID: task.id, at: base)
+        #expect(store.timer.totalSeconds == 2400)
+        #expect(store.remainingSeconds == 2400)
+
+        store.tick(at: base.addingTimeInterval(2401))
+        #expect(store.records.first?.actualSeconds == 2400)
+        #expect(store.records.first?.plannedSeconds == 2400)
+        #expect(store.timer.phase == .shortBreak)
+    }
+
+    @Test func defaultDurationAppliesToNewTasksAndPerTaskCanBeChanged() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        var settings = store.settings
+        settings.focusMinutes = 45
+        store.updateSettings(settings)
+
+        let a = store.addTask(title: "默认时长")!
+        #expect(a.minutesPerBranch == 45)
+        let b = store.addTask(title: "自定义时长", minutesPerBranch: 60)!
+        #expect(b.minutesPerBranch == 60)
+
+        store.setMinutesPerBranch(b.id, minutes: 15)
+        #expect(store.tasks.first(where: { $0.id == b.id })?.minutesPerBranch == 15)
+        store.setMinutesPerBranch(b.id, minutes: 999)
+        #expect(store.tasks.first(where: { $0.id == b.id })?.minutesPerBranch == 180)
+        store.setMinutesPerBranch(b.id, minutes: 15)
+
+        store.selectTask(b.id)
+        #expect(store.selectedTaskMinutesPerBranch == 15)
+        #expect(store.displaySeconds == 900)
+    }
+
+    @Test func legacyTaskWithoutDurationFallsBackToCurrentDefault() throws {
+        let json = """
+        {"id":"11111111-1111-1111-1111-111111111111","title":"旧任务",
+         "estimatedPomodoros":2,"completedPomodoros":0,"isCompleted":false,
+         "createdAt":1700000000}
+        """
+        let task = try JSONDecoder().decode(TaskItem.self, from: Data(json.utf8))
+        #expect(task.minutesPerBranch == nil)
+        #expect(task.effectiveBranchMinutes(defaultValue: 25) == 25)
+        #expect(task.effectiveBranchMinutes(defaultValue: 50) == 50)
+    }
+
+    @Test func perTaskDurationSurvivesReload() {
+        let storage = InMemoryStateStore()
+        let first = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
+        _ = first.addTask(title: "背单词", estimatedPomodoros: 3, minutesPerBranch: 20)
+        first.saveNow()
+
+        let second = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
+        #expect(second.tasks.first?.minutesPerBranch == 20)
+        #expect(second.selectedTaskMinutesPerBranch == 20)
+    }
+
+    @Test func cancelFocusDiscardsRunAndKeepsTask() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let task = makeTask(store)
+        _ = store.startFocus(taskID: task.id, at: base)
+        store.cancelFocus(at: base.addingTimeInterval(300))
+
+        #expect(store.timer.phase == .idle)
+        #expect(store.records.isEmpty)
+        #expect(store.tasks.first?.completedPomodoros == 0)
+        #expect(store.selectedTaskID == task.id)
+    }
+
+    @Test func nextPlanRecordsPartialTimeAndStartsNextPendingTask() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let first = makeTask(store, "第一项", estimate: 2)
+        let second = store.addTask(title: "第二项", estimatedPomodoros: 2, minutesPerBranch: 40)!
+        _ = store.startFocus(taskID: first.id, at: base)
+        let moved = store.advanceToNextPlan(at: base.addingTimeInterval(300))
+
+        #expect(moved)
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.actualSeconds == 300)
+        #expect(store.records.first?.completed == false)
+        #expect(store.tasks.first?.completedPomodoros == 0)
+        #expect(store.timer.phase == .focus)
+        #expect(store.timer.taskID == second.id)
+        #expect(store.timer.totalSeconds == 40 * 60)
+        #expect(store.selectedTaskID == second.id)
+    }
+
+    @Test func nextPlanWithoutAnotherTaskStopsAndRecords() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let only = makeTask(store)
+        _ = store.startFocus(taskID: only.id, at: base)
+        let moved = store.advanceToNextPlan(at: base.addingTimeInterval(120))
+
+        #expect(moved == false)
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.actualSeconds == 120)
+        #expect(store.timer.phase == .idle)
+    }
+
+    @Test func completedBranchesAreSumOfTaskCompletedCounts() throws {
+        let tasks = [
+            TaskItem(title: "任务 A", estimatedPomodoros: 5, completedPomodoros: 4),
+            TaskItem(title: "任务 B", estimatedPomodoros: 4, completedPomodoros: 3),
+            TaskItem(title: "任务 C", estimatedPomodoros: 3, completedPomodoros: 2),
+            TaskItem(title: "任务 D", estimatedPomodoros: 1, completedPomodoros: 1, isCompleted: true),
+            TaskItem(title: "任务 E", estimatedPomodoros: 2, completedPomodoros: 0)
+        ]
+        let state = PersistedState(
+            tasks: tasks,
+            records: [],
+            settings: AppSettings(),
+            timer: TimerState(),
+            selectedTaskID: tasks.first?.id
+        )
+        let store = AppStore(
+            storage: InMemoryStateStore(initial: state),
+            tickerEnabled: false,
+            launchDate: base
+        )
+        #expect(store.completedBranches == 10)
+        #expect(store.completedBranches == store.tasks.reduce(0) { $0 + $1.completedPomodoros })
+        #expect(store.completedRecords(on: base) == 0)
+    }
+
+    @Test func completedTasksLeaveNoSelectedTask() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let first = makeTask(store, "唯一的任务")
+        store.toggleTaskCompletion(first.id, at: base)
+        #expect(store.selectedTaskID == nil)
+        #expect(store.selectedTask == nil)
+
+        let second = makeTask(store, "新的任务")
+        #expect(store.selectedTaskID == second.id)
+        #expect(store.selectedTask?.title == "新的任务")
+    }
+
+    @Test func olderSettingsJSONGetsNewDefaults() throws {
+        let json = """
+        {"focusMinutes": 40, "shortBreakMinutes": 5, "longBreakMinutes": 15, "longBreakEvery": 4,
+         "autoStartBreak": false, "soundEnabled": true, "showTimerInMenuBar": true,
+         "showTaskInMenuBar": false, "showTodayInMenuBar": true, "showDockIcon": true,
+         "showFloatingWidget": true}
+        """
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8))
+        #expect(settings.focusMinutes == 40)
+        #expect(settings.showTopTabWhenMenuBarFull == true)
+        #expect(settings.notificationEnabled == true)
+    }
+
+    @Test func completionEventsFireForFocusTaskAndBreak() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+
+        var events: [StoreEvent] = []
+        store.eventHandler = { events.append($0) }
+
+        var settings = store.settings
+        settings.longBreakEvery = 2
+        store.updateSettings(settings)
+
+        let task = makeTask(store, "完成树枝任务测试", estimate: 2)
+
+        // 1. Complete first focus branch (1/2)
+        #expect(store.startFocus(taskID: task.id, at: base))
+        store.tick(at: base.addingTimeInterval(1501))
+        #expect(events.contains(.focusCompleted(
+            taskTitle: "完成树枝任务测试",
+            completed: true,
+            isEarly: false,
+            completedBranches: 1,
+            estimatedBranches: 2
+        )))
+
+        // 2. Complete short break
+        store.startBreak(at: base.addingTimeInterval(1510))
+        store.tick(at: base.addingTimeInterval(1811))
+        #expect(events.contains(.breakCompleted(wasLong: false)))
+
+        // 3. Complete second focus branch (2/2 - full target branches)
+        #expect(store.startFocus(taskID: task.id, at: base.addingTimeInterval(1820)))
+        store.tick(at: base.addingTimeInterval(3321))
+        #expect(events.contains(.focusCompleted(
+            taskTitle: "完成树枝任务测试",
+            completed: true,
+            isEarly: false,
+            completedBranches: 2,
+            estimatedBranches: 2
+        )))
+
+        // 4. Complete long break
+        store.startBreak(at: base.addingTimeInterval(3330))
+        store.tick(at: base.addingTimeInterval(4231))
+        #expect(events.contains(.breakCompleted(wasLong: true)))
+
+        // 5. Mark task completed -> fires .taskCompleted; unmarking does not fire again
+        events.removeAll()
+        store.toggleTaskCompletion(task.id, at: base.addingTimeInterval(4240))
+        #expect(events == [.taskCompleted(taskTitle: "完成树枝任务测试")])
+
+        events.removeAll()
+        store.toggleTaskCompletion(task.id, at: base.addingTimeInterval(4250))
+        #expect(events.isEmpty)
+    }
+
+    @Test func settingsAreClamped() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        var settings = store.settings
+        settings.focusMinutes = 2
+        settings.shortBreakMinutes = 500
+        settings.longBreakMinutes = 1
+        settings.longBreakEvery = 99
+        store.updateSettings(settings)
+
+        #expect(store.settings.focusMinutes == 5)
+        #expect(store.settings.shortBreakMinutes == 30)
+        #expect(store.settings.longBreakMinutes == 5)
+        #expect(store.settings.longBreakEvery == 8)
+    }
+}

@@ -1,0 +1,25 @@
+name: shuzhi
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: shuzhi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shuzhi
+      POSTGRES_PASSWORD: shuzhi_local
+      POSTGRES_DB: shuzhi
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    ports:
+      # Bound to localhost only. The app itself talks through `docker exec`.
+      - "127.0.0.1:54329:5432"
+    volumes:
+      # Host data directory: /Users/ldh/data/tree (override with SHUZHI_PG_DATA).
+      - ${SHUZHI_PG_DATA:-/Users/ldh/data/tree}:/var/lib/postgresql/data
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shuzhi -d shuzhi"]
+      interval: 2s
+      timeout: 2s
+      retries: 30

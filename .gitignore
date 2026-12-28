@@ -1,0 +1,22 @@
+# Swift / Xcode / SPM
+.build/
+.swiftpm/
+Packages/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# Build & release artifacts
+dist/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
