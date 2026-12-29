@@ -1017,32 +1017,36 @@ private struct NoteEditorCard: View {
             moodAndMetaStrip
             Divider().overlay(Palette.line.opacity(0.8))
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 12) {
-                    TextField("标题（留空则自动取首行）…", text: $titleDraft)
-                        .textFieldStyle(.plain)
-                        .font(.app(21, .bold))
-                        .foregroundStyle(Palette.ink)
-                        .disabled(note.isTrashed)
-                        .onChange(of: titleDraft) { newValue in
-                            store.updateNoteTitle(note.id, title: newValue)
-                        }
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("标题（留空则自动取首行）…", text: $titleDraft)
+                    .textFieldStyle(.plain)
+                    .font(.app(21, .bold))
+                    .foregroundStyle(Palette.ink)
+                    .disabled(note.isTrashed)
+                    .padding(.horizontal, 6)
+                    .onChange(of: titleDraft) { newValue in
+                        store.updateNoteTitle(note.id, title: newValue)
+                    }
 
-                    if !note.checklist.isEmpty {
+                if !note.checklist.isEmpty {
+                    ScrollView(.vertical) {
                         checklistSection
                     }
-
-                    MarkdownNoteEditor(
-                        text: $bodyDraft,
-                        isDisabled: note.isTrashed
-                    )
-                    .onChange(of: bodyDraft) { newValue in
-                        store.updateNoteBody(note.id, body: newValue)
-                    }
+                    .frame(maxHeight: 130)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+
+                MarkdownNoteEditor(
+                    text: $bodyDraft,
+                    isDisabled: note.isTrashed
+                )
+                .onChange(of: bodyDraft) { newValue in
+                    store.updateNoteBody(note.id, body: newValue)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             Divider().overlay(Palette.line.opacity(0.75))
             editorFooterBar

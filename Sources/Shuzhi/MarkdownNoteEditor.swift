@@ -2,153 +2,134 @@ import SwiftUI
 import AppKit
 import ShuzhiCore
 
-// MARK: - Typora-style Single-Column Live Preview & Direct-Edit Markdown Editor
+// MARK: - True Typora-style Single-Column Live WYSIWYG Markdown Editor
 
 struct MarkdownNoteEditor: View {
     @Binding var text: String
     var isDisabled: Bool = false
 
-    @AppStorage("shuzhi.markdown.sourceMode") private var isSourceMode = false
-    @State private var activeEdit: ActiveBlockEdit?
-    @State private var copiedBlockLine: Int?
+    @AppStorage("shuzhi.markdown.liveMode") private var isLiveMode = true
+    @State private var insertionRequest: MarkdownInsertionRequest?
 
-    private struct ActiveBlockEdit: Equatable {
-        let sessionID: UUID
-        var lineRange: Range<Int>
-        var draft: String
-        var isMonospaced: Bool
-        var fontSize: CGFloat
-        var isBold: Bool
+    private var isSourceMode: Bool {
+        get { !isLiveMode }
+        nonmutating set { isLiveMode = !newValue }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if !isDisabled {
                 formatToolbar
             }
 
-            if isSourceMode {
-                sourceModeEditor
-            } else {
-                livePreviewCanvas
-            }
+            TyporaLiveTextViewRepresentable(
+                text: $text,
+                isSourceMode: isSourceMode,
+                isEditable: !isDisabled,
+                insertionRequest: $insertionRequest
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onChange(of: isSourceMode) { _ in
-            activeEdit = nil
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Formatting & Mode Toolbar
+    // MARK: - Toolbar with clear 2-segment mode indicator (即时预览 | 源码)
 
     private var formatToolbar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
+                HStack(spacing: 2) {
                     Menu {
-                        Button("一级标题  #") { applySnippet("# ", suffix: "", newLineIfNeeded: true) }
-                        Button("二级标题  ##") { applySnippet("## ", suffix: "", newLineIfNeeded: true) }
-                        Button("三级标题  ###") { applySnippet("### ", suffix: "", newLineIfNeeded: true) }
+                        Button("一级标题  #") { requestInsert(.linePrefix("# ")) }
+                        Button("二级标题  ##") { requestInsert(.linePrefix("## ")) }
+                        Button("三级标题  ###") { requestInsert(.linePrefix("### ")) }
                     } label: {
-                        toolbarChipLabel(text: "H", icon: "chevron.down", smallChevron: true)
+                        HStack(spacing: 2) {
+                            Text("H")
+                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 7.5, weight: .bold))
+                        }
+                        .foregroundStyle(Palette.inkSecondary)
+                        .padding(.horizontal, 6)
+                        .frame(height: 24)
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("插入标题")
+                    .help("标题")
 
                     toolbarIconButton("bold", help: "加粗 (**文字**)") {
-                        applySnippet("**", suffix: "**", placeholder: "加粗文字")
+                        requestInsert(.wrap(prefix: "**", suffix: "**", placeholder: "加粗文字"))
                     }
                     toolbarIconButton("italic", help: "斜体 (*文字*)") {
-                        applySnippet("*", suffix: "*", placeholder: "斜体文字")
+                        requestInsert(.wrap(prefix: "*", suffix: "*", placeholder: "斜体文字"))
                     }
                     toolbarIconButton("strikethrough", help: "删除线 (~~文字~~)") {
-                        applySnippet("~~", suffix: "~~", placeholder: "删除文字")
+                        requestInsert(.wrap(prefix: "~~", suffix: "~~", placeholder: "删除文字"))
+                    }
+                    toolbarIconButton("highlighter", help: "高亮 (==文字==)") {
+                        requestInsert(.wrap(prefix: "==", suffix: "==", placeholder: "高亮文字"))
                     }
                     toolbarIconButton("chevron.left.forwardslash.chevron.right", help: "行内代码 (`code`)") {
-                        applySnippet("`", suffix: "`", placeholder: "code")
+                        requestInsert(.wrap(prefix: "`", suffix: "`", placeholder: "code"))
                     }
 
                     toolbarDivider
 
                     toolbarIconButton("list.bullet", help: "无序列表 (- )") {
-                        applySnippet("- ", suffix: "", placeholder: "列表项", newLineIfNeeded: true)
+                        requestInsert(.linePrefix("- "))
                     }
                     toolbarIconButton("list.number", help: "有序列表 (1. )") {
-                        applySnippet("1. ", suffix: "", placeholder: "列表项", newLineIfNeeded: true)
+                        requestInsert(.linePrefix("1. "))
                     }
-                    toolbarIconButton("checkmark.square", help: "任务列表 (- [ ] )") {
-                        applySnippet("- [ ] ", suffix: "", placeholder: "待办事项", newLineIfNeeded: true)
+                    toolbarIconButton("checkmark.square", help: "待办任务 (- [ ] )") {
+                        requestInsert(.linePrefix("- [ ] "))
                     }
 
                     toolbarDivider
 
-                    toolbarIconButton("text.quote", help: "引用块 (> )") {
-                        applySnippet("> ", suffix: "", placeholder: "引用内容", newLineIfNeeded: true)
+                    toolbarIconButton("text.quote", help: "引用 (> )") {
+                        requestInsert(.linePrefix("> "))
                     }
                     toolbarIconButton("curlybraces", help: "代码块 (```)") {
-                        applyBlockTemplate("```swift\n// 在此输入代码\n```")
-                    }
-                    toolbarIconButton("tablecells", help: "插入 Markdown 表格") {
-                        applyBlockTemplate("| 项目 | 内容 |\n| --- | --- |\n| 示例 | 说明 |")
+                        requestInsert(.block("```swift\n\n```", cursorOffsetFromEnd: 4))
                     }
                     toolbarIconButton("minus", help: "分割线 (---)") {
-                        applyBlockTemplate("---")
+                        requestInsert(.block("---\n", cursorOffsetFromEnd: 0))
                     }
-                    toolbarIconButton("link", help: "链接 ([名称](url))") {
-                        applySnippet("[", suffix: "](https://)", placeholder: "链接名称")
+                    toolbarIconButton("link", help: "链接 ([文字](url))") {
+                        requestInsert(.wrap(prefix: "[", suffix: "](https://)", placeholder: "链接文字"))
                     }
                 }
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            if activeEdit != nil && !isSourceMode {
-                Button {
-                    activeEdit = nil
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9.5, weight: .bold))
-                        Text("渲染")
-                            .font(.app(10.5, .bold))
-                    }
-                    .foregroundStyle(Palette.accentStrong)
-                    .padding(.horizontal, 8)
-                    .frame(height: 25)
-                    .background(Capsule().fill(Palette.accentSoft))
+            // Explicit 2-segment mode pill so user always knows which mode is active
+            HStack(spacing: 2) {
+                modeSegmentButton(title: "即时预览", active: !isSourceMode) {
+                    isSourceMode = false
                 }
-                .buttonStyle(.plain)
-                .help("完成当前段落修改并立即渲染 (Esc)")
+                modeSegmentButton(title: "源码", active: isSourceMode) {
+                    isSourceMode = true
+                }
             }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
+            .padding(2)
+            .background(Capsule().fill(Palette.card))
+            .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+            .background(
+                // Hidden shortcut trigger for ⌘/
+                Button("") {
                     isSourceMode.toggle()
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isSourceMode ? "eye" : "doc.plaintext")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(isSourceMode ? "即时预览" : "源码")
-                        .font(.app(11, .semibold))
-                }
-                .foregroundStyle(isSourceMode ? Color.white : Palette.inkSecondary)
-                .padding(.horizontal, 9)
-                .frame(height: 25)
-                .background(
-                    Capsule().fill(isSourceMode ? Palette.accent : Palette.card)
-                )
-                .overlay(
-                    Capsule().stroke(isSourceMode ? Color.clear : Palette.line, lineWidth: 1)
-                )
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut("/", modifiers: [.command])
-            .help("在「单栏即时预览（点击即可编辑）」与「Markdown 源码」间切换 (⌘/)")
+                .keyboardShortcut("/", modifiers: [.command])
+                .opacity(0)
+                .frame(width: 0, height: 0)
+            )
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(Palette.cardSoft.opacity(0.72))
@@ -157,6 +138,20 @@ struct MarkdownNoteEditor: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .stroke(Palette.line.opacity(0.7), lineWidth: 1)
         )
+    }
+
+    private func modeSegmentButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.app(11, active ? .bold : .medium))
+                .foregroundStyle(active ? Palette.accentStrong : Palette.inkSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(
+                    Capsule().fill(active ? Palette.accentSoft : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private var toolbarDivider: some View {
@@ -172,716 +167,178 @@ struct MarkdownNoteEditor: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(Palette.inkSecondary)
                 .frame(width: 25, height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.clear))
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .help(help)
     }
 
-    private func toolbarChipLabel(text: String, icon: String, smallChevron: Bool) -> some View {
-        HStack(spacing: 2) {
-            Text(text)
-                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-            Image(systemName: icon)
-                .font(.system(size: smallChevron ? 7.5 : 10, weight: .bold))
-        }
-        .foregroundStyle(Palette.inkSecondary)
-        .padding(.horizontal, 6)
-        .frame(height: 24)
-        .contentShape(RoundedRectangle(cornerRadius: 6))
-    }
-
-    // MARK: - Mode 1: Typora-style Single-Column Live Preview + Direct Click-to-Edit
-
-    private var livePreviewCanvas: some View {
-        let blocks = MarkdownParser.parse(text)
-
-        return VStack(alignment: .leading, spacing: 6) {
-            if blocks.isEmpty && activeEdit == nil {
-                emptyCanvasPrompt
-            } else if let edit = activeEdit {
-                let before = blocks.filter { $0.lineRange.upperBound <= edit.lineRange.lowerBound }
-                let after = blocks.filter { $0.lineRange.lowerBound >= edit.lineRange.upperBound }
-
-                ForEach(before) { block in
-                    renderedBlockView(block)
-                }
-
-                inlineEditorCard(edit)
-
-                ForEach(after) { block in
-                    renderedBlockView(block)
-                }
-            } else {
-                ForEach(blocks) { block in
-                    renderedBlockView(block)
-                }
-            }
-
-            // Bottom clickable continuation zone (just like clicking the blank space at the bottom of Typora)
-            bottomContinuationZone(blocks: blocks)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-    }
-
-    private var emptyCanvasPrompt: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("点击此处直接书写（支持 Markdown 即时渲染）…")
-                .font(.app(14, .regular))
-                .foregroundStyle(Palette.inkTertiary)
-            Text("试试输入 # 标题、**加粗**、- [ ] 待办、> 引用、```代码块 或 #标签")
-                .font(.app(12, .regular))
-                .foregroundStyle(Palette.inkTertiary.opacity(0.78))
-        }
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 160, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard !isDisabled else { return }
-            startEditing(lineRange: 0..<1, initialText: text, kind: .paragraph(text: ""))
-        }
-    }
-
-    private func bottomContinuationZone(blocks: [MarkdownBlock]) -> some View {
-        let lineCount = text.isEmpty ? 0 : text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").count
-
-        return HStack(spacing: 5) {
-            if !isDisabled && !blocks.isEmpty && activeEdit == nil {
-                Image(systemName: "plus")
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text("点击空白处继续书写…")
-                    .font(.app(11.5, .regular))
-            }
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(Palette.inkTertiary.opacity(0.6))
-        .padding(.top, 8)
-        .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard !isDisabled else { return }
-            if activeEdit != nil {
-                // First click outside commits the active block into rendered preview
-                activeEdit = nil
-            } else {
-                // Clicking empty bottom starts appending a new paragraph right at the end
-                if text.isEmpty {
-                    startEditing(lineRange: 0..<1, initialText: "", kind: .paragraph(text: ""))
-                } else if text.hasSuffix("\n") {
-                    let idx = max(0, lineCount - 1)
-                    startEditing(lineRange: idx..<lineCount, initialText: "", kind: .paragraph(text: ""))
-                } else {
-                    text += "\n\n"
-                    let updatedCount = text.components(separatedBy: "\n").count
-                    let idx = max(0, updatedCount - 1)
-                    startEditing(lineRange: idx..<updatedCount, initialText: "", kind: .paragraph(text: ""))
-                }
-            }
-        }
-    }
-
-    private func inlineEditorCard(_ edit: ActiveBlockEdit) -> some View {
-        AutoSizingMarkdownTextView(
-            text: Binding(
-                get: { activeEdit?.draft ?? edit.draft },
-                set: { newDraft in
-                    guard var current = activeEdit else { return }
-                    guard current.draft != newDraft else { return }
-                    let result = MarkdownParser.replaceLines(
-                        in: text,
-                        range: current.lineRange,
-                        with: newDraft
-                    )
-                    current.draft = newDraft
-                    current.lineRange = result.newRange
-                    activeEdit = current
-                    if text != result.updatedMarkdown {
-                        text = result.updatedMarkdown
-                    }
-                }
-            ),
-            fontSize: edit.fontSize,
-            isBold: edit.isBold,
-            isMonospaced: edit.isMonospaced,
-            focusToken: edit.sessionID,
-            onCommit: {
-                activeEdit = nil
-            }
-        )
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(edit.isMonospaced ? Palette.cardSoft : Palette.accentFaint.opacity(0.65))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Palette.accent.opacity(0.38), lineWidth: 1.2)
-        )
-    }
-
-    // MARK: - Rendered Markdown Block Views
-
-    @ViewBuilder
-    private func renderedBlockView(_ block: MarkdownBlock) -> some View {
-        switch block.kind {
-        case .blank:
-            Spacer()
-                .frame(height: 6)
-                .frame(maxWidth: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    activateBlockForEditing(block)
-                }
-
-        case .heading(let level, let headingText):
-            headingView(level: level, content: headingText, block: block)
-
-        case .paragraph(let paragraphText):
-            inlineMarkdownText(paragraphText, size: 14, weight: .regular, color: Palette.ink)
-                .lineSpacing(5)
-                .padding(.vertical, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    activateBlockForEditing(block)
-                }
-
-        case .blockquote(let quoteLines):
-            HStack(alignment: .top, spacing: 11) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Palette.accent)
-                    .frame(width: 3.5)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(quoteLines.enumerated()), id: \.offset) { _, line in
-                        inlineMarkdownText(line.isEmpty ? " " : line, size: 13.5, weight: .regular, color: Palette.inkSecondary)
-                            .lineSpacing(4)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Palette.accentFaint.opacity(0.8))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-            .onTapGesture {
-                activateBlockForEditing(block)
-            }
-
-        case .taskItem(let indent, let isChecked, let itemText):
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Button {
-                    guard !isDisabled else { return }
-                    text = MarkdownParser.toggleTaskCheckbox(in: text, atLine: block.lineRange.lowerBound)
-                } label: {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                            .stroke(isChecked ? Palette.accent : Palette.lineStrong, lineWidth: 1.5)
-                        if isChecked {
-                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                                .fill(Palette.accent)
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Color.white)
-                        }
-                    }
-                    .frame(width: 16, height: 16)
-                    .offset(y: 2)
-                }
-                .buttonStyle(.plain)
-
-                inlineMarkdownText(
-                    itemText.isEmpty ? " " : itemText,
-                    size: 14,
-                    weight: .regular,
-                    color: isChecked ? Palette.inkTertiary : Palette.ink,
-                    strikethrough: isChecked
-                )
-                .lineSpacing(4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    activateBlockForEditing(block)
-                }
-            }
-            .padding(.leading, CGFloat(indent) * 18)
-            .padding(.vertical, 2)
-
-        case .bulletItem(let indent, let itemText):
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Circle()
-                    .fill(Palette.accent)
-                    .frame(width: 5.5, height: 5.5)
-                    .offset(y: -1)
-
-                inlineMarkdownText(itemText.isEmpty ? " " : itemText, size: 14, weight: .regular, color: Palette.ink)
-                    .lineSpacing(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, CGFloat(indent) * 18 + 4)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                activateBlockForEditing(block)
-            }
-
-        case .orderedItem(let indent, let number, let itemText):
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Text("\(number).")
-                    .font(.number(13.5, .bold))
-                    .foregroundStyle(Palette.accentStrong)
-
-                inlineMarkdownText(itemText.isEmpty ? " " : itemText, size: 14, weight: .regular, color: Palette.ink)
-                    .lineSpacing(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.leading, CGFloat(indent) * 18 + 2)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                activateBlockForEditing(block)
-            }
-
-        case .codeBlock(let language, let code):
-            codeBlockView(language: language, code: code, block: block)
-
-        case .table(let headers, let rows):
-            tableView(headers: headers, rows: rows, block: block)
-
-        case .thematicBreak:
-            HStack(spacing: 10) {
-                Rectangle()
-                    .fill(Palette.line)
-                    .frame(height: 1)
-                Image(systemName: "leaf.fill")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(Palette.accent.opacity(0.45))
-                Rectangle()
-                    .fill(Palette.line)
-                    .frame(height: 1)
-            }
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                activateBlockForEditing(block)
-            }
-        }
-    }
-
-    private func headingView(level: Int, content: String, block: MarkdownBlock) -> some View {
-        let size: CGFloat = {
-            switch level {
-            case 1: return 22
-            case 2: return 18.5
-            case 3: return 16
-            case 4: return 14.5
-            default: return 13.5
-            }
-        }()
-        let color: Color = level <= 3 ? Palette.ink : Palette.accentStrong
-
-        return VStack(alignment: .leading, spacing: 5) {
-            inlineMarkdownText(content.isEmpty ? "标题" : content, size: size, weight: .bold, color: color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if level <= 2 {
-                Rectangle()
-                    .fill(Palette.line.opacity(0.75))
-                    .frame(height: 1)
-            }
-        }
-        .padding(.top, level == 1 ? 8 : 5)
-        .padding(.bottom, 2)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            activateBlockForEditing(block)
-        }
-    }
-
-    private func codeBlockView(language: String, code: String, block: MarkdownBlock) -> some View {
-        let copied = (copiedBlockLine == block.lineRange.lowerBound)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(language.isEmpty ? "CODE" : language.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(Palette.inkTertiary)
-
-                Spacer()
-
-                if !isDisabled {
-                    Button {
-                        activateBlockForEditing(block)
-                    } label: {
-                        Text("编辑")
-                            .font(.app(10.5, .semibold))
-                            .foregroundStyle(Palette.inkSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code, forType: .string)
-                    copiedBlockLine = block.lineRange.lowerBound
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                        if copiedBlockLine == block.lineRange.lowerBound {
-                            copiedBlockLine = nil
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(copied ? "已复制" : "复制")
-                            .font(.app(10.5, .semibold))
-                    }
-                    .foregroundStyle(copied ? Palette.accentStrong : Palette.inkSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Palette.line.opacity(0.32))
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(code.isEmpty ? " " : code)
-                    .font(.system(size: 12.5, weight: .regular, design: .monospaced))
-                    .foregroundStyle(Palette.ink)
-                    .lineSpacing(3.5)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture {
-                activateBlockForEditing(block)
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Palette.cardSoft)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Palette.line, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.vertical, 3)
-    }
-
-    private func tableView(headers: [String], rows: [[String]], block: MarkdownBlock) -> some View {
-        let colCount = max(headers.count, rows.map(\.count).max() ?? 0)
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                ForEach(0..<colCount, id: \.self) { col in
-                    let cell = col < headers.count ? headers[col] : ""
-                    inlineMarkdownText(cell, size: 12.5, weight: .bold, color: Palette.ink)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .background(Palette.cardSoft)
-
-            ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                Divider().overlay(Palette.line)
-                HStack(spacing: 0) {
-                    ForEach(0..<colCount, id: \.self) { col in
-                        let cell = col < row.count ? row[col] : ""
-                        inlineMarkdownText(cell, size: 12.5, weight: .regular, color: Palette.ink)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .background(rIdx.isMultiple(of: 2) ? Color.clear : Palette.cardSoft.opacity(0.35))
-            }
-        }
-        .background(RoundedRectangle(cornerRadius: 10).fill(Palette.card))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Palette.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .padding(.vertical, 4)
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-        .onTapGesture {
-            activateBlockForEditing(block)
-        }
-    }
-
-    // MARK: - Inline Markdown Text Renderer
-
-    @ViewBuilder
-    private func inlineMarkdownText(
-        _ raw: String,
-        size: CGFloat,
-        weight: Font.Weight,
-        color: Color,
-        strikethrough: Bool = false
-    ) -> some View {
-        // Pre-convert ==highlight== into bold/styled representation supported by AttributedString
-        let prepared = preprocessHighlights(raw)
-        let options = AttributedString.MarkdownParsingOptions(
-            interpretedSyntax: .inlineOnlyPreservingWhitespace
-        )
-        if let attributed = buildInlineAttributedString(from: prepared, options: options, size: size, strikethrough: strikethrough) {
-            Text(attributed)
-                .font(.app(size, weight))
-                .foregroundStyle(color)
-        } else {
-            Text(raw)
-                .font(.app(size, weight))
-                .strikethrough(strikethrough, color: Palette.inkTertiary)
-                .foregroundStyle(color)
-        }
-    }
-
-    private func buildInlineAttributedString(
-        from prepared: String,
-        options: AttributedString.MarkdownParsingOptions,
-        size: CGFloat,
-        strikethrough: Bool
-    ) -> AttributedString? {
-        guard var attributed = try? AttributedString(markdown: prepared, options: options) else {
-            return nil
-        }
-        for run in attributed.runs {
-            let range = run.range
-            if run.inlinePresentationIntent?.contains(.code) == true {
-                attributed[range].font = .system(size: max(11, size - 1), weight: .semibold, design: .monospaced)
-                attributed[range].foregroundColor = Palette.accentStrong
-                attributed[range].backgroundColor = Palette.accentSoft.opacity(0.75)
-            } else if run.link != nil {
-                attributed[range].foregroundColor = Palette.accent
-                attributed[range].underlineStyle = .single
-            }
-            if strikethrough {
-                attributed[range].strikethroughStyle = .single
-            }
-        }
-        return attributed
-    }
-
-    private func preprocessHighlights(_ input: String) -> String {
-        guard input.contains("==") else { return input }
-        guard let regex = try? NSRegularExpression(pattern: #"==([^=\n]+)=="#) else { return input }
-        return regex.stringByReplacingMatches(
-            in: input,
-            range: NSRange(input.startIndex..., in: input),
-            withTemplate: "**$1**"
-        )
-    }
-
-    // MARK: - Mode 2: Full Raw Markdown Source Editor
-
-    private var sourceModeEditor: some View {
-        ZStack(alignment: .topLeading) {
-            if text.isEmpty {
-                Text("输入 Markdown 源码…（按 ⌘/ 切回单栏即时渲染模式）")
-                    .font(.system(size: 13.5, design: .monospaced))
-                    .foregroundStyle(Palette.inkTertiary)
-                    .padding(.top, 10)
-                    .padding(.leading, 12)
-                    .allowsHitTesting(false)
-            }
-
-            TextEditor(text: $text)
-                .font(.system(size: 13.5, weight: .regular, design: .monospaced))
-                .foregroundStyle(Palette.ink)
-                .lineSpacing(5)
-                .scrollContentBackground(.hidden)
-                .disabled(isDisabled)
-                .padding(8)
-                .frame(minHeight: 300)
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Palette.cardSoft.opacity(0.55))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Palette.line, lineWidth: 1)
-        )
-    }
-
-    // MARK: - Editing & Toolbar Actions
-
-    private func activateBlockForEditing(_ block: MarkdownBlock) {
-        guard !isDisabled else { return }
-        startEditing(lineRange: block.lineRange, initialText: block.rawText, kind: block.kind)
-    }
-
-    private func startEditing(lineRange: Range<Int>, initialText: String, kind: MarkdownBlockKind) {
-        let style = styleForKind(kind)
-        activeEdit = ActiveBlockEdit(
-            sessionID: UUID(),
-            lineRange: lineRange,
-            draft: initialText,
-            isMonospaced: style.mono,
-            fontSize: style.size,
-            isBold: style.bold
-        )
-    }
-
-    private func styleForKind(_ kind: MarkdownBlockKind) -> (size: CGFloat, bold: Bool, mono: Bool) {
-        switch kind {
-        case .heading(let level, _):
-            let s: CGFloat = level == 1 ? 20 : (level == 2 ? 17.5 : 15.5)
-            return (s, true, false)
-        case .codeBlock, .table:
-            return (12.5, false, true)
-        default:
-            return (14, false, false)
-        }
-    }
-
-    private func applySnippet(
-        _ prefix: String,
-        suffix: String,
-        placeholder: String = "",
-        newLineIfNeeded: Bool = false
-    ) {
-        let piece = "\(prefix)\(placeholder)\(suffix)"
-        if var edit = activeEdit, !isSourceMode {
-            let needsBreak = newLineIfNeeded && !edit.draft.isEmpty && !edit.draft.hasSuffix("\n")
-            let updatedDraft = edit.draft + (needsBreak ? "\n" : "") + piece
-            let result = MarkdownParser.replaceLines(in: text, range: edit.lineRange, with: updatedDraft)
-            edit.draft = updatedDraft
-            edit.lineRange = result.newRange
-            activeEdit = edit
-            text = result.updatedMarkdown
-        } else {
-            let needsBreak = newLineIfNeeded && !text.isEmpty && !text.hasSuffix("\n")
-            text += (needsBreak ? "\n" : "") + piece
-            if !isSourceMode {
-                let lines = text.components(separatedBy: "\n")
-                let idx = max(0, lines.count - 1)
-                startEditing(lineRange: idx..<lines.count, initialText: lines[idx], kind: .paragraph(text: lines[idx]))
-            }
-        }
-    }
-
-    private func applyBlockTemplate(_ template: String) {
-        if !text.isEmpty && !text.hasSuffix("\n") {
-            text += "\n\n" + template
-        } else if !text.isEmpty && !text.hasSuffix("\n\n") {
-            text += "\n" + template
-        } else {
-            text += template
-        }
-        activeEdit = nil
+    private func requestInsert(_ kind: MarkdownInsertionRequest.Kind) {
+        insertionRequest = MarkdownInsertionRequest(id: UUID(), kind: kind)
     }
 }
 
-// MARK: - Auto-sizing AppKit NSTextView for In-Place Block Editing
+// MARK: - Insertion command bridge
 
-/// Native NSTextView without an inner scrollbar that expands automatically with
-/// its lines, supports Chinese IME cleanly, continues Markdown lists on Return,
-/// and exits back to rendered preview on Escape.
-private struct AutoSizingMarkdownTextView: NSViewRepresentable {
+struct MarkdownInsertionRequest: Equatable {
+    enum Kind: Equatable {
+        case wrap(prefix: String, suffix: String, placeholder: String)
+        case linePrefix(String)
+        case block(String, cursorOffsetFromEnd: Int)
+    }
+
+    let id: UUID
+    let kind: Kind
+}
+
+// MARK: - Native NSScrollView + Typora-style Live-Styled NSTextView
+
+private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
     @Binding var text: String
-    var fontSize: CGFloat
-    var isBold: Bool
-    var isMonospaced: Bool
-    var focusToken: UUID
-    var onCommit: () -> Void
+    var isSourceMode: Bool
+    var isEditable: Bool
+    @Binding var insertionRequest: MarkdownInsertionRequest?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> MarkdownBlockContainerView {
-        let container = MarkdownBlockContainerView()
-        let textView = container.textView
-        textView.delegate = context.coordinator
-        textView.onEscape = onCommit
-        applyAppearance(to: textView)
-        textView.string = text
-        container.recalculateHeight()
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
 
-        context.coordinator.lastFocusToken = focusToken
-        DispatchQueue.main.async {
-            guard let window = textView.window else { return }
-            window.makeFirstResponder(textView)
-            let end = (textView.string as NSString).length
-            textView.setSelectedRange(NSRange(location: end, length: 0))
+        let textView = TyporaNSTextView()
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 4
+        textView.textContainerInset = NSSize(width: 14, height: 10)
+
+        textView.drawsBackground = false
+        textView.isRichText = false
+        textView.importsGraphics = false
+        textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.insertionPointColor = NSColor(hex: 0x2F6B4B)
+
+        textView.delegate = context.coordinator
+        textView.isSourceMode = isSourceMode
+        textView.isEditable = isEditable
+        textView.string = text
+        textView.onCheckboxToggled = { [weak coordinator = context.coordinator] updated in
+            coordinator?.propagateTextChange(updated)
         }
-        return container
+        textView.restyler.restyle(textView: textView)
+
+        scrollView.documentView = textView
+        return scrollView
     }
 
-    func updateNSView(_ nsView: MarkdownBlockContainerView, context: Context) {
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
-        let textView = nsView.textView
-        textView.onEscape = onCommit
-        applyAppearance(to: textView)
+        guard let textView = scrollView.documentView as? TyporaNSTextView else { return }
+
+        var needsRestyle = false
+        if textView.isEditable != isEditable {
+            textView.isEditable = isEditable
+        }
+        if textView.isSourceMode != isSourceMode {
+            textView.isSourceMode = isSourceMode
+            needsRestyle = true
+        }
 
         if !textView.hasMarkedText() && textView.string != text {
-            let selected = textView.selectedRange()
+            let previousRanges = textView.selectedRanges
             textView.string = text
-            let len = (text as NSString).length
-            textView.setSelectedRange(NSRange(location: min(selected.location, len), length: 0))
-            nsView.recalculateHeight()
-        }
-
-        if context.coordinator.lastFocusToken != focusToken {
-            context.coordinator.lastFocusToken = focusToken
-            DispatchQueue.main.async {
-                guard let window = textView.window else { return }
-                window.makeFirstResponder(textView)
-                let end = (textView.string as NSString).length
-                textView.setSelectedRange(NSRange(location: end, length: 0))
+            let maxLen = (text as NSString).length
+            if let first = previousRanges.first?.rangeValue {
+                let loc = min(first.location, maxLen)
+                let len = min(first.length, maxLen - loc)
+                textView.setSelectedRange(NSRange(location: loc, length: len))
             }
+            needsRestyle = true
         }
-    }
 
-    private func applyAppearance(to textView: NSTextView) {
-        let weight: NSFont.Weight = isBold ? .bold : .regular
-        let font: NSFont
-        if isMonospaced {
-            font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: weight)
-        } else if let desc = NSFont.systemFont(ofSize: fontSize, weight: weight).fontDescriptor.withDesign(.rounded),
-                  let rounded = NSFont(descriptor: desc, size: fontSize) {
-            font = rounded
-        } else {
-            font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        if let req = insertionRequest, context.coordinator.lastHandledInsertionID != req.id {
+            context.coordinator.lastHandledInsertionID = req.id
+            textView.applyInsertion(req.kind)
+            let updated = textView.string
+            DispatchQueue.main.async {
+                if self.text != updated {
+                    self.text = updated
+                }
+                self.insertionRequest = nil
+            }
+            needsRestyle = true
         }
-        textView.font = font
-        textView.textColor = .labelColor
-        textView.insertionPointColor = NSColor(hex: 0x2F6B4B)
+
+        if needsRestyle && !textView.hasMarkedText() {
+            textView.restyler.restyle(textView: textView)
+            textView.needsDisplay = true
+        }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: AutoSizingMarkdownTextView
-        var lastFocusToken: UUID?
+        var parent: TyporaLiveTextViewRepresentable
+        var lastHandledInsertionID: UUID?
+        private var lastActiveLineRange = NSRange(location: NSNotFound, length: 0)
 
-        init(_ parent: AutoSizingMarkdownTextView) {
+        init(_ parent: TyporaLiveTextViewRepresentable) {
             self.parent = parent
         }
 
+        func propagateTextChange(_ updated: String) {
+            if parent.text != updated {
+                parent.text = updated
+            }
+        }
+
         func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? SmartMarkdownNSTextView else { return }
-            (tv.superview as? MarkdownBlockContainerView)?.recalculateHeight()
+            guard let tv = notification.object as? TyporaNSTextView else { return }
             guard !tv.hasMarkedText() else { return }
             if parent.text != tv.string {
                 parent.text = tv.string
             }
+            tv.restyler.restyle(textView: tv)
+            tv.needsDisplay = true
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? TyporaNSTextView else { return }
+            guard !tv.hasMarkedText(), !tv.restyler.isApplying else { return }
+            let ns = tv.string as NSString
+            let sel = tv.selectedRange()
+            let safeLoc = min(sel.location, ns.length)
+            let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+            // Re-evaluate inline/line folding smoothly whenever cursor moves!
+            tv.restyler.restyle(textView: tv)
+            if lineRange != lastActiveLineRange {
+                lastActiveLineRange = lineRange
+                tv.needsDisplay = true
+            }
         }
 
         func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-                parent.onCommit()
-                return true
-            }
+            guard let tv = textView as? TyporaNSTextView else { return false }
             if commandSelector == #selector(NSResponder.insertNewline(_:)),
-               !parent.isMonospaced,
-               let smart = textView as? SmartMarkdownNSTextView,
-               smart.handleSmartMarkdownReturn() {
-                (smart.superview as? MarkdownBlockContainerView)?.recalculateHeight()
-                if parent.text != smart.string {
-                    parent.text = smart.string
+               !tv.isSourceMode,
+               tv.handleSmartReturn() {
+                if parent.text != tv.string {
+                    parent.text = tv.string
                 }
+                tv.restyler.restyle(textView: tv)
+                tv.needsDisplay = true
                 return true
             }
             return false
@@ -889,30 +346,267 @@ private struct AutoSizingMarkdownTextView: NSViewRepresentable {
     }
 }
 
-private final class SmartMarkdownNSTextView: NSTextView {
-    var onEscape: (() -> Void)?
+// MARK: - Custom NSTextView drawing live blocks, checkboxes, bullets, quotes & code cards
 
-    override func cancelOperation(_ sender: Any?) {
-        onEscape?()
+private final class TyporaNSTextView: NSTextView {
+    var isSourceMode: Bool = false
+    let restyler = LiveMarkdownRestyler()
+    var onCheckboxToggled: ((String) -> Void)?
+
+    private var isDark: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    /// Typora-like smart Return: continues `- [ ] `, `- `, `* `, `> `, or `1. `
-    /// on the next line, or clears an empty list prefix if Return is pressed twice.
-    func handleSmartMarkdownReturn() -> Bool {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if !hasMarkedText() {
+            restyler.restyle(textView: self)
+            needsDisplay = true
+        }
+    }
+
+    // Draw background cards for code blocks & blockquotes BEFORE glyphs render
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+
+        let ns = string as NSString
+        if ns.length == 0 { return }
+        guard !isSourceMode,
+              let lm = layoutManager,
+              let tc = textContainer else { return }
+
+        let origin = textContainerOrigin
+        let fullWidth = max(40, bounds.width - textContainerInset.width * 2)
+
+        // 1. Code block rounded cards + language badge
+        for codeSpan in restyler.codeBlockRanges {
+            guard let box = boundingRect(forCharacterRange: codeSpan.range, layoutManager: lm, textContainer: tc, origin: origin, fullWidth: fullWidth) else {
+                continue
+            }
+            let cardRect = box.insetBy(dx: -4, dy: -3)
+            let fill = isDark ? NSColor(hex: 0x242C26) : NSColor(hex: 0xF1F2E8)
+            let stroke = isDark ? NSColor(hex: 0x35423A) : NSColor(hex: 0xDEDFD3)
+            let path = NSBezierPath(roundedRect: cardRect, xRadius: 10, yRadius: 10)
+            fill.setFill()
+            path.fill()
+            stroke.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+
+            if !codeSpan.language.isEmpty {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .bold),
+                    .foregroundColor: isDark ? NSColor(hex: 0x7E8F82) : NSColor(hex: 0x8A968D)
+                ]
+                let label = codeSpan.language.uppercased() as NSString
+                let size = label.size(withAttributes: attrs)
+                label.draw(
+                    at: NSPoint(x: cardRect.maxX - size.width - 10, y: cardRect.minY + 6),
+                    withAttributes: attrs
+                )
+            }
+        }
+
+        // 2. Blockquote soft card + forest-green left vertical bar
+        for quoteRange in restyler.blockquoteRanges {
+            guard let box = boundingRect(forCharacterRange: quoteRange, layoutManager: lm, textContainer: tc, origin: origin, fullWidth: fullWidth) else {
+                continue
+            }
+            let cardRect = box.insetBy(dx: -2, dy: -3)
+            let fill = isDark ? NSColor(hex: 0x1C2B22, alpha: 0.85) : NSColor(hex: 0xEDF3EA, alpha: 0.9)
+            let barColor = isDark ? NSColor(hex: 0x7CC49A) : NSColor(hex: 0x2F6B4B)
+
+            let bgPath = NSBezierPath(roundedRect: cardRect, xRadius: 9, yRadius: 9)
+            fill.setFill()
+            bgPath.fill()
+
+            let barRect = NSRect(x: cardRect.minX + 3, y: cardRect.minY + 4, width: 3.5, height: max(8, cardRect.height - 8))
+            let barPath = NSBezierPath(roundedRect: barRect, xRadius: 1.75, yRadius: 1.75)
+            barColor.setFill()
+            barPath.fill()
+        }
+    }
+
+    // Draw interactive checkboxes, bullets, heading underlines, horizontal rules & empty placeholder
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+
+        let ns = string as NSString
+        let origin = textContainerOrigin
+
+        if ns.length == 0 {
+            let placeholder = "直接在此输入内容，支持 Markdown 实时渲染（如 # 标题、**加粗**、- [ ] 待办、> 引用、```代码）…" as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: LiveMarkdownRestyler.roundedFont(size: 14, weight: .regular),
+                .foregroundColor: NSColor.placeholderTextColor
+            ]
+            placeholder.draw(
+                in: NSRect(
+                    x: origin.x + 4,
+                    y: origin.y + 2,
+                    width: max(120, bounds.width - origin.x * 2 - 12),
+                    height: 80
+                ),
+                withAttributes: attrs
+            )
+            return
+        }
+
+        guard !isSourceMode,
+              let lm = layoutManager,
+              let tc = textContainer else { return }
+
+        let fullWidth = max(40, bounds.width - textContainerInset.width * 2)
+        let accent = isDark ? NSColor(hex: 0x7CC49A) : NSColor(hex: 0x2F6B4B)
+        let lineCol = isDark ? NSColor(hex: 0x2E3832) : NSColor(hex: 0xE3E3D7)
+
+        // 1. Heading subtle bottom underline (H1 / H2)
+        for hRange in restyler.underlinedHeadingRanges {
+            if let box = boundingRect(forCharacterRange: hRange, layoutManager: lm, textContainer: tc, origin: origin, fullWidth: fullWidth) {
+                lineCol.setFill()
+                NSRect(x: origin.x + 2, y: box.maxY - 2, width: fullWidth - 4, height: 1).fill()
+            }
+        }
+
+        // 2. Thematic break (---) when cursor is off that line
+        for hrRange in restyler.hiddenRuleRanges {
+            if let box = boundingRect(forCharacterRange: hrRange, layoutManager: lm, textContainer: tc, origin: origin, fullWidth: fullWidth) {
+                lineCol.setFill()
+                NSRect(x: origin.x + 4, y: box.midY, width: fullWidth - 8, height: 1.2).fill()
+            }
+        }
+
+        // 3. Rendered bullet dots
+        for bullet in restyler.renderedBullets {
+            if let rect = glyphRect(at: bullet.markerLocation, layoutManager: lm, textContainer: tc, origin: origin) {
+                let dotSize: CGFloat = 5.5
+                let dotRect = NSRect(
+                    x: rect.minX + 3,
+                    y: rect.midY - dotSize / 2 + 0.5,
+                    width: dotSize,
+                    height: dotSize
+                )
+                accent.setFill()
+                NSBezierPath(ovalIn: dotRect).fill()
+            }
+        }
+
+        // 4. Rendered interactive task checkboxes (- [ ] / - [x])
+        for task in restyler.renderedTasks {
+            if let rect = glyphRect(at: task.markerLocation, layoutManager: lm, textContainer: tc, origin: origin) {
+                let boxSize: CGFloat = 15
+                let boxRect = NSRect(
+                    x: rect.minX + 1,
+                    y: rect.midY - boxSize / 2 + 0.5,
+                    width: boxSize,
+                    height: boxSize
+                )
+                let rounded = NSBezierPath(roundedRect: boxRect, xRadius: 4, yRadius: 4)
+                if task.isChecked {
+                    accent.setFill()
+                    rounded.fill()
+
+                    let check = NSBezierPath()
+                    check.move(to: NSPoint(x: boxRect.minX + 3.6, y: boxRect.midY + 0.2))
+                    check.line(to: NSPoint(x: boxRect.minX + 6.4, y: boxRect.maxY - 4.0))
+                    check.line(to: NSPoint(x: boxRect.maxX - 3.3, y: boxRect.minY + 4.2))
+                    check.lineWidth = 1.8
+                    check.lineCapStyle = .round
+                    check.lineJoinStyle = .round
+                    NSColor.white.setStroke()
+                    check.stroke()
+                } else {
+                    let border = isDark ? NSColor(hex: 0x4E5E53) : NSColor(hex: 0xC4C8B8)
+                    border.setStroke()
+                    rounded.lineWidth = 1.5
+                    rounded.stroke()
+                }
+            }
+        }
+    }
+
+    // Intercept clicks on rendered task checkboxes right in live preview!
+    override func mouseDown(with event: NSEvent) {
+        if isEditable, !isSourceMode,
+           let lm = layoutManager,
+           let tc = textContainer {
+            let point = convert(event.locationInWindow, from: nil)
+            let origin = textContainerOrigin
+
+            for task in restyler.renderedTasks {
+                if let rect = glyphRect(at: task.markerLocation, layoutManager: lm, textContainer: tc, origin: origin) {
+                    let hitRect = NSRect(x: rect.minX - 4, y: rect.midY - 12, width: 26, height: 24)
+                    if hitRect.contains(point) {
+                        let replacement = task.isChecked ? "[ ]" : "[x]"
+                        if shouldChangeText(in: task.bracketRange, replacementString: replacement) {
+                            replaceCharacters(in: task.bracketRange, with: replacement)
+                            didChangeText()
+                            onCheckboxToggled?(string)
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
+    private func boundingRect(
+        forCharacterRange charRange: NSRange,
+        layoutManager lm: NSLayoutManager,
+        textContainer tc: NSTextContainer,
+        origin: NSPoint,
+        fullWidth: CGFloat
+    ) -> NSRect? {
+        let len = (string as NSString).length
+        guard charRange.location != NSNotFound, charRange.location < len else { return nil }
+        let clamped = NSIntersectionRange(charRange, NSRange(location: 0, length: len))
+        guard clamped.length > 0 else { return nil }
+        let glyphRange = lm.glyphRange(forCharacterRange: clamped, actualCharacterRange: nil)
+        var rect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
+        rect.origin.x = origin.x
+        rect.origin.y += origin.y
+        rect.size.width = fullWidth
+        return rect
+    }
+
+    private func glyphRect(
+        at charIndex: Int,
+        layoutManager lm: NSLayoutManager,
+        textContainer tc: NSTextContainer,
+        origin: NSPoint
+    ) -> NSRect? {
+        let len = (string as NSString).length
+        guard charIndex >= 0, charIndex < len else { return nil }
+        let glyphIndex = lm.glyphIndexForCharacter(at: charIndex)
+        var rect = lm.boundingRect(forGlyphRange: NSRange(location: glyphIndex, length: 1), in: tc)
+        rect.origin.x += origin.x
+        rect.origin.y += origin.y
+        return rect
+    }
+
+    // MARK: Smart Return & Toolbar Snippet Insertion
+
+    func handleSmartReturn() -> Bool {
         let ns = string as NSString
         let sel = selectedRange()
-        guard sel.length == 0 else { return false }
+        guard sel.length == 0, sel.location <= ns.length else { return false }
         let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
-        let currentLine = ns.substring(with: lineRange).replacingOccurrences(of: "\n", with: "")
+        // Only auto-continue when cursor is at or after the prefix
+        let rawLine = ns.substring(with: lineRange)
+        let currentLine = rawLine.trimmingCharacters(in: CharacterSet.newlines)
         let leadingSpaces = String(currentLine.prefix(while: { $0 == " " }))
         let trimmed = String(currentLine.dropFirst(leadingSpaces.count))
 
         let prefixes = ["- [ ] ", "- [x] ", "- [X] ", "- ", "* ", "+ ", "> "]
         for prefix in prefixes where trimmed.hasPrefix(prefix) {
+            let prefixEndInDoc = lineRange.location + (leadingSpaces as NSString).length + (prefix as NSString).length
+            guard sel.location >= prefixEndInDoc else { return false }
+
             let contentAfter = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespaces)
             if contentAfter.isEmpty {
-                // Empty list item + Return -> exit list cleanly
-                let replaceRange = NSRange(location: lineRange.location, length: (currentLine as NSString).length)
+                let clearLen = (currentLine as NSString).length
+                let replaceRange = NSRange(location: lineRange.location, length: clearLen)
                 if shouldChangeText(in: replaceRange, replacementString: "") {
                     replaceCharacters(in: replaceRange, with: "")
                     didChangeText()
@@ -928,9 +622,10 @@ private final class SmartMarkdownNSTextView: NSTextView {
             return true
         }
 
-        // Ordered list: 1. -> 2.
         let digits = trimmed.prefix(while: \.isNumber)
         if !digits.isEmpty, let num = Int(digits), trimmed.dropFirst(digits.count).hasPrefix(". ") {
+            let prefixLen = (leadingSpaces as NSString).length + digits.count + 2
+            guard sel.location >= lineRange.location + prefixLen else { return false }
             let contentAfter = trimmed.dropFirst(digits.count + 2).trimmingCharacters(in: .whitespaces)
             if contentAfter.isEmpty {
                 let replaceRange = NSRange(location: lineRange.location, length: (currentLine as NSString).length)
@@ -950,71 +645,757 @@ private final class SmartMarkdownNSTextView: NSTextView {
 
         return false
     }
+
+    func applyInsertion(_ kind: MarkdownInsertionRequest.Kind) {
+        window?.makeFirstResponder(self)
+        let ns = string as NSString
+        let sel = selectedRange()
+        let safeLoc = min(sel.location, ns.length)
+        let safeLen = min(sel.length, ns.length - safeLoc)
+        let safeSel = NSRange(location: safeLoc, length: safeLen)
+
+        switch kind {
+        case .wrap(let prefix, let suffix, let placeholder):
+            let inner = safeLen > 0 ? ns.substring(with: safeSel) : placeholder
+            let replacement = "\(prefix)\(inner)\(suffix)"
+            if shouldChangeText(in: safeSel, replacementString: replacement) {
+                replaceCharacters(in: safeSel, with: replacement)
+                didChangeText()
+                let innerStart = safeLoc + (prefix as NSString).length
+                let innerLen = (inner as NSString).length
+                setSelectedRange(NSRange(location: innerStart, length: innerLen))
+            }
+
+        case .linePrefix(let prefix):
+            let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+            let insertRange = NSRange(location: lineRange.location, length: 0)
+            if shouldChangeText(in: insertRange, replacementString: prefix) {
+                replaceCharacters(in: insertRange, with: prefix)
+                didChangeText()
+                setSelectedRange(NSRange(location: safeLoc + (prefix as NSString).length, length: 0))
+            }
+
+        case .block(let template, let cursorOffsetFromEnd):
+            let needsLeadingNewline = safeLoc > 0 && ns.substring(with: NSRange(location: safeLoc - 1, length: 1)) != "\n"
+            let full = (needsLeadingNewline ? "\n" : "") + template
+            if shouldChangeText(in: safeSel, replacementString: full) {
+                replaceCharacters(in: safeSel, with: full)
+                didChangeText()
+                let newCursor = max(0, safeLoc + (full as NSString).length - cursorOffsetFromEnd)
+                setSelectedRange(NSRange(location: newCursor, length: 0))
+            }
+        }
+    }
 }
 
-private final class MarkdownBlockContainerView: NSView {
-    let textView: SmartMarkdownNSTextView
-    private var currentHeight: CGFloat = 28
+// MARK: - Live NSTextStorage Restyler (Typora-style syntax folding & typography)
 
-    override init(frame frameRect: NSRect) {
-        let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
-        let textContainer = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
-        textContainer.widthTracksTextView = true
-        textContainer.lineFragmentPadding = 2
-        layoutManager.addTextContainer(textContainer)
-
-        textView = SmartMarkdownNSTextView(frame: .zero, textContainer: textContainer)
-        super.init(frame: frameRect)
-
-        textView.drawsBackground = false
-        textView.isRichText = false
-        textView.importsGraphics = false
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: 0, height: 2)
-
-        addSubview(textView)
+private final class LiveMarkdownRestyler {
+    struct CodeBlockSpan {
+        let range: NSRange
+        let language: String
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
+    struct BulletOverlay {
+        let markerLocation: Int
     }
 
-    override func layout() {
-        super.layout()
-        if textView.frame.width != bounds.width {
-            textView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, currentHeight))
-            recalculateHeight()
+    struct TaskOverlay {
+        let markerLocation: Int
+        let bracketRange: NSRange
+        let isChecked: Bool
+    }
+
+    private(set) var isApplying = false
+    private(set) var codeBlockRanges: [CodeBlockSpan] = []
+    private(set) var blockquoteRanges: [NSRange] = []
+    private(set) var underlinedHeadingRanges: [NSRange] = []
+    private(set) var hiddenRuleRanges: [NSRange] = []
+    private(set) var renderedBullets: [BulletOverlay] = []
+    private(set) var renderedTasks: [TaskOverlay] = []
+
+    // Precompiled inline regexes
+    private static let boldRegex = try! NSRegularExpression(pattern: #"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__"#)
+    private static let italicRegex = try! NSRegularExpression(pattern: #"(?<!\*)\*(?!\*|\s)(.+?)(?<!\s|\*)\*(?!\*)"#)
+    private static let strikeRegex = try! NSRegularExpression(pattern: #"~~(?=\S)(.+?)(?<=\S)~~"#)
+    private static let highlightRegex = try! NSRegularExpression(pattern: #"==(?=\S)(.+?)(?<=\S)=="#)
+    private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
+    private static let linkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#)
+    private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|(?<=[\s,，。；;！!？?]))#([\p{L}\p{N}_-]{1,24})"#)
+
+    static func roundedFont(size: CGFloat, weight: NSFont.Weight, italic: Bool = false) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        var desc = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
+        if italic {
+            desc = desc.withSymbolicTraits(desc.symbolicTraits.union(.italic))
         }
+        return NSFont(descriptor: desc, size: size) ?? base
     }
 
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: NSView.noIntrinsicMetric, height: max(26, currentHeight))
-    }
+    func restyle(textView: TyporaNSTextView) {
+        guard !isApplying, let storage = textView.textStorage else { return }
+        isApplying = true
+        defer { isApplying = false }
 
-    func recalculateHeight() {
-        guard let lm = textView.layoutManager, let tc = textView.textContainer else { return }
-        lm.ensureLayout(for: tc)
-        var used = lm.usedRect(for: tc).height + textView.textContainerInset.height * 2 + 4
-        if textView.string.hasSuffix("\n") || textView.string.isEmpty {
-            let lineH = (textView.font.map { lm.defaultLineHeight(for: $0) }) ?? 20
-            if textView.string.hasSuffix("\n") {
-                used += lineH
+        codeBlockRanges.removeAll(keepingCapacity: true)
+        blockquoteRanges.removeAll(keepingCapacity: true)
+        underlinedHeadingRanges.removeAll(keepingCapacity: true)
+        hiddenRuleRanges.removeAll(keepingCapacity: true)
+        renderedBullets.removeAll(keepingCapacity: true)
+        renderedTasks.removeAll(keepingCapacity: true)
+
+        let ns = storage.string as NSString
+        let totalLen = ns.length
+        let baseBodyFont = textView.isSourceMode
+            ? NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+            : Self.roundedFont(size: 14.5, weight: .regular)
+
+        let basePara = NSMutableParagraphStyle()
+        basePara.lineSpacing = 5
+        basePara.paragraphSpacing = 4
+
+        textView.typingAttributes = [
+            .font: baseBodyFont,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: basePara
+        ]
+
+        guard totalLen > 0 else { return }
+
+        let isDark = textView.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let accentColor = isDark ? NSColor(hex: 0x93D6AD) : NSColor(hex: 0x24573C)
+        let linkColor = isDark ? NSColor(hex: 0x7CC49A) : NSColor(hex: 0x2F6B4B)
+        let codeBgColor = isDark ? NSColor(hex: 0x243B2D) : NSColor(hex: 0xE2ECE0)
+        let highlightBgColor = isDark ? NSColor(hex: 0x4A3B22) : NSColor(hex: 0xF7E6BF)
+        let syntaxMutedColor = NSColor.tertiaryLabelColor
+        let collapsedFont = NSFont.systemFont(ofSize: 0.1)
+
+        let fullRange = NSRange(location: 0, length: totalLen)
+        let sel = textView.selectedRange()
+
+        storage.beginEditing()
+        storage.setAttributes([
+            .font: baseBodyFont,
+            .foregroundColor: NSColor.labelColor,
+            .paragraphStyle: basePara
+        ], range: fullRange)
+
+        if textView.isSourceMode {
+            storage.endEditing()
+            return
+        }
+
+        // Walk line by line for block-level Markdown & per-line inline Markdown
+        var index = 0
+        var insideCodeFence = false
+        var currentFenceMarker = ""
+        var currentFenceLanguage = ""
+        var currentCodeStart = 0
+
+        var activeQuoteStart: Int?
+        var activeQuoteEnd: Int = 0
+
+        func flushQuoteIfNeeded() {
+            if let qs = activeQuoteStart, activeQuoteEnd > qs {
+                blockquoteRanges.append(NSRange(location: qs, length: activeQuoteEnd - qs))
+                activeQuoteStart = nil
             }
-            used = max(used, lineH + 6)
         }
-        let rounded = ceil(max(26, used))
-        textView.frame.size = NSSize(width: max(100, bounds.width), height: rounded)
-        if abs(rounded - currentHeight) > 0.5 {
-            currentHeight = rounded
-            invalidateIntrinsicContentSize()
+
+        while index < totalLen {
+            let lineRange = ns.lineRange(for: NSRange(location: index, length: 0))
+            var contentLen = lineRange.length
+            while contentLen > 0 {
+                let ch = ns.character(at: lineRange.location + contentLen - 1)
+                if ch == 10 || ch == 13 {
+                    contentLen -= 1
+                } else {
+                    break
+                }
+            }
+            let contentRange = NSRange(location: lineRange.location, length: contentLen)
+            let lineStr = ns.substring(with: contentRange)
+            let trimmed = lineStr.trimmingCharacters(in: .whitespaces)
+            let cursorOnThisLine = Self.selectionTouchesLine(sel, contentRange: contentRange)
+
+            // Check fenced code blocks (``` or ~~~)
+            if !insideCodeFence, let fence = Self.matchFenceOpening(trimmed) {
+                flushQuoteIfNeeded()
+                insideCodeFence = true
+                currentFenceMarker = fence.marker
+                currentFenceLanguage = fence.language
+                currentCodeStart = lineRange.location
+
+                let fenceFont = cursorOnThisLine
+                    ? NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+                    : NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+                let fenceColor = cursorOnThisLine ? syntaxMutedColor : syntaxMutedColor.withAlphaComponent(0.35)
+                storage.addAttributes([
+                    .font: fenceFont,
+                    .foregroundColor: fenceColor
+                ], range: contentRange)
+
+                index = NSMaxRange(lineRange)
+                continue
+            } else if insideCodeFence {
+                let isClosing = trimmed.hasPrefix(currentFenceMarker)
+                    && trimmed.dropFirst(currentFenceMarker.count).trimmingCharacters(in: .whitespaces).isEmpty
+
+                if isClosing {
+                    let fenceFont = cursorOnThisLine
+                        ? NSFont.monospacedSystemFont(ofSize: 12, weight: .medium)
+                        : NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
+                    let fenceColor = cursorOnThisLine ? syntaxMutedColor : syntaxMutedColor.withAlphaComponent(0.35)
+                    storage.addAttributes([
+                        .font: fenceFont,
+                        .foregroundColor: fenceColor
+                    ], range: contentRange)
+
+                    let blockEnd = contentRange.location + contentRange.length
+                    codeBlockRanges.append(CodeBlockSpan(
+                        range: NSRange(location: currentCodeStart, length: max(1, blockEnd - currentCodeStart)),
+                        language: currentFenceLanguage
+                    ))
+                    insideCodeFence = false
+                } else {
+                    let codePara = NSMutableParagraphStyle()
+                    codePara.lineSpacing = 3.5
+                    codePara.headIndent = 6
+                    codePara.firstLineHeadIndent = 6
+                    storage.addAttributes([
+                        .font: NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                        .foregroundColor: NSColor.labelColor,
+                        .paragraphStyle: codePara
+                    ], range: lineRange)
+                }
+
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Blockquotes (> ...)
+            if lineStr.trimmingCharacters(in: .whitespaces).hasPrefix(">") {
+                if activeQuoteStart == nil {
+                    activeQuoteStart = contentRange.location
+                }
+                activeQuoteEnd = contentRange.location + max(1, contentRange.length)
+
+                let quotePara = NSMutableParagraphStyle()
+                quotePara.lineSpacing = 5
+                quotePara.paragraphSpacing = 4
+                quotePara.firstLineHeadIndent = 14
+                quotePara.headIndent = 14
+
+                storage.addAttributes([
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                    .paragraphStyle: quotePara
+                ], range: lineRange)
+
+                if let gtIdx = lineStr.firstIndex(of: ">") {
+                    let prefixChars = lineStr.distance(from: lineStr.startIndex, to: gtIdx) + 1
+                    let hasSpace = lineStr.dropFirst(prefixChars).first == " "
+                    let markerUTF16Len = (String(lineStr.prefix(prefixChars + (hasSpace ? 1 : 0))) as NSString).length
+                    let markerRange = NSRange(location: contentRange.location, length: min(markerUTF16Len, contentRange.length))
+                    if cursorOnThisLine {
+                        storage.addAttribute(.foregroundColor, value: syntaxMutedColor, range: markerRange)
+                    } else {
+                        Self.collapseSyntax(in: storage, range: markerRange, collapsedFont: collapsedFont)
+                    }
+                    let bodyStart = NSMaxRange(markerRange)
+                    let bodyRange = NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
+                    styleInlineMarkdown(
+                        in: storage,
+                        ns: ns,
+                        lineBodyRange: bodyRange,
+                        baseSize: 14,
+                        baseWeight: .regular,
+                        selection: sel,
+                        accentColor: accentColor,
+                        linkColor: linkColor,
+                        codeBgColor: codeBgColor,
+                        highlightBgColor: highlightBgColor,
+                        syntaxMutedColor: syntaxMutedColor,
+                        collapsedFont: collapsedFont
+                    )
+                }
+
+                index = NSMaxRange(lineRange)
+                continue
+            } else {
+                flushQuoteIfNeeded()
+            }
+
+            // Thematic break (--- / *** / ___)
+            if Self.isThematicBreak(trimmed) {
+                if cursorOnThisLine {
+                    storage.addAttribute(.foregroundColor, value: syntaxMutedColor, range: contentRange)
+                } else {
+                    storage.addAttribute(.foregroundColor, value: NSColor.clear, range: contentRange)
+                    hiddenRuleRanges.append(contentRange)
+                }
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Headings (# .. ######)
+            if let heading = Self.matchHeadingPrefix(lineStr) {
+                let hSize: CGFloat = {
+                    switch heading.level {
+                    case 1: return 23
+                    case 2: return 19
+                    case 3: return 16.5
+                    case 4: return 15
+                    default: return 14
+                    }
+                }()
+                let hPara = NSMutableParagraphStyle()
+                hPara.lineSpacing = 4
+                hPara.paragraphSpacingBefore = heading.level == 1 ? 8 : 5
+                hPara.paragraphSpacing = heading.level <= 2 ? 8 : 5
+
+                let hFont = Self.roundedFont(size: hSize, weight: .bold)
+                storage.addAttributes([
+                    .font: hFont,
+                    .foregroundColor: heading.level <= 3 ? NSColor.labelColor : accentColor,
+                    .paragraphStyle: hPara
+                ], range: lineRange)
+
+                let markerRange = NSRange(location: contentRange.location, length: heading.prefixUTF16Length)
+                if cursorOnThisLine {
+                    storage.addAttributes([
+                        .font: Self.roundedFont(size: max(13, hSize - 3), weight: .semibold),
+                        .foregroundColor: syntaxMutedColor
+                    ], range: markerRange)
+                } else {
+                    Self.collapseSyntax(in: storage, range: markerRange, collapsedFont: collapsedFont)
+                }
+
+                if heading.level <= 2 && contentRange.length > heading.prefixUTF16Length {
+                    underlinedHeadingRanges.append(contentRange)
+                }
+
+                let bodyStart = NSMaxRange(markerRange)
+                let bodyRange = NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
+                styleInlineMarkdown(
+                    in: storage,
+                    ns: ns,
+                    lineBodyRange: bodyRange,
+                    baseSize: hSize,
+                    baseWeight: .bold,
+                    selection: sel,
+                    accentColor: accentColor,
+                    linkColor: linkColor,
+                    codeBgColor: codeBgColor,
+                    highlightBgColor: highlightBgColor,
+                    syntaxMutedColor: syntaxMutedColor,
+                    collapsedFont: collapsedFont
+                )
+
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Task list item (- [ ] / - [x])
+            if let task = Self.matchTaskPrefix(lineStr, lineOffset: contentRange.location) {
+                let listPara = NSMutableParagraphStyle()
+                listPara.lineSpacing = 5
+                listPara.paragraphSpacing = 3
+                listPara.headIndent = CGFloat(task.leadingUTF16) * 7 + 24
+
+                storage.addAttribute(.paragraphStyle, value: listPara, range: lineRange)
+
+                let cursorTouchesMarker = Self.selectionTouchesToken(sel, tokenRange: task.markerRange)
+                if cursorTouchesMarker {
+                    storage.addAttributes([
+                        .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold),
+                        .foregroundColor: syntaxMutedColor
+                    ], range: task.markerRange)
+                } else {
+                    // Reserve clean monospaced width for the drawn checkbox while hiding raw `- [ ]`
+                    storage.addAttributes([
+                        .font: NSFont.monospacedSystemFont(ofSize: 7.5, weight: .regular),
+                        .foregroundColor: NSColor.clear
+                    ], range: task.markerRange)
+                    renderedTasks.append(TaskOverlay(
+                        markerLocation: task.markerRange.location,
+                        bracketRange: task.bracketRange,
+                        isChecked: task.isChecked
+                    ))
+                }
+
+                let bodyStart = NSMaxRange(task.markerRange)
+                let bodyRange = NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
+                if task.isChecked {
+                    storage.addAttributes([
+                        .foregroundColor: NSColor.tertiaryLabelColor,
+                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                        .strikethroughColor: NSColor.tertiaryLabelColor
+                    ], range: bodyRange)
+                }
+                styleInlineMarkdown(
+                    in: storage,
+                    ns: ns,
+                    lineBodyRange: bodyRange,
+                    baseSize: 14.5,
+                    baseWeight: .regular,
+                    selection: sel,
+                    accentColor: accentColor,
+                    linkColor: linkColor,
+                    codeBgColor: codeBgColor,
+                    highlightBgColor: highlightBgColor,
+                    syntaxMutedColor: syntaxMutedColor,
+                    collapsedFont: collapsedFont
+                )
+
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Bullet list item (- / * / +)
+            if let bullet = Self.matchBulletPrefix(lineStr, lineOffset: contentRange.location) {
+                let listPara = NSMutableParagraphStyle()
+                listPara.lineSpacing = 5
+                listPara.paragraphSpacing = 3
+                listPara.headIndent = CGFloat(bullet.leadingUTF16) * 7 + 16
+
+                storage.addAttribute(.paragraphStyle, value: listPara, range: lineRange)
+
+                let cursorTouchesMarker = Self.selectionTouchesToken(sel, tokenRange: bullet.markerRange)
+                if cursorTouchesMarker {
+                    storage.addAttribute(.foregroundColor, value: accentColor, range: bullet.markerRange)
+                } else {
+                    storage.addAttributes([
+                        .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
+                        .foregroundColor: NSColor.clear
+                    ], range: bullet.markerRange)
+                    renderedBullets.append(BulletOverlay(markerLocation: bullet.markerRange.location))
+                }
+
+                let bodyStart = NSMaxRange(bullet.markerRange)
+                let bodyRange = NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
+                styleInlineMarkdown(
+                    in: storage,
+                    ns: ns,
+                    lineBodyRange: bodyRange,
+                    baseSize: 14.5,
+                    baseWeight: .regular,
+                    selection: sel,
+                    accentColor: accentColor,
+                    linkColor: linkColor,
+                    codeBgColor: codeBgColor,
+                    highlightBgColor: highlightBgColor,
+                    syntaxMutedColor: syntaxMutedColor,
+                    collapsedFont: collapsedFont
+                )
+
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Ordered list item (1. )
+            if let ordered = Self.matchOrderedPrefix(lineStr, lineOffset: contentRange.location) {
+                storage.addAttributes([
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 14, weight: .bold),
+                    .foregroundColor: accentColor
+                ], range: ordered.markerRange)
+
+                let bodyStart = NSMaxRange(ordered.markerRange)
+                let bodyRange = NSRange(location: bodyStart, length: max(0, NSMaxRange(contentRange) - bodyStart))
+                styleInlineMarkdown(
+                    in: storage,
+                    ns: ns,
+                    lineBodyRange: bodyRange,
+                    baseSize: 14.5,
+                    baseWeight: .regular,
+                    selection: sel,
+                    accentColor: accentColor,
+                    linkColor: linkColor,
+                    codeBgColor: codeBgColor,
+                    highlightBgColor: highlightBgColor,
+                    syntaxMutedColor: syntaxMutedColor,
+                    collapsedFont: collapsedFont
+                )
+
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
+            // Normal paragraph line -> apply inline Markdown folding & styling
+            styleInlineMarkdown(
+                in: storage,
+                ns: ns,
+                lineBodyRange: contentRange,
+                baseSize: 14.5,
+                baseWeight: .regular,
+                selection: sel,
+                accentColor: accentColor,
+                linkColor: linkColor,
+                codeBgColor: codeBgColor,
+                highlightBgColor: highlightBgColor,
+                syntaxMutedColor: syntaxMutedColor,
+                collapsedFont: collapsedFont
+            )
+
+            index = NSMaxRange(lineRange)
         }
+
+        flushQuoteIfNeeded()
+        if insideCodeFence && currentCodeStart < totalLen {
+            codeBlockRanges.append(CodeBlockSpan(
+                range: NSRange(location: currentCodeStart, length: totalLen - currentCodeStart),
+                language: currentFenceLanguage
+            ))
+        }
+
+        storage.endEditing()
+    }
+
+    // MARK: - Inline Span Styling & Delimiter Folding
+
+    private func styleInlineMarkdown(
+        in storage: NSTextStorage,
+        ns: NSString,
+        lineBodyRange: NSRange,
+        baseSize: CGFloat,
+        baseWeight: NSFont.Weight,
+        selection: NSRange,
+        accentColor: NSColor,
+        linkColor: NSColor,
+        codeBgColor: NSColor,
+        highlightBgColor: NSColor,
+        syntaxMutedColor: NSColor,
+        collapsedFont: NSFont
+    ) {
+        guard lineBodyRange.length > 0 else { return }
+
+        // 1. Inline code (`code`) — track ranges so bold/italic don't parse inside code spans
+        var codeSpans: [NSRange] = []
+        for match in Self.inlineCodeRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            let inner = match.range(at: 1)
+            codeSpans.append(full)
+            storage.addAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: max(11.5, baseSize - 1.5), weight: .semibold),
+                .foregroundColor: accentColor,
+                .backgroundColor: codeBgColor
+            ], range: inner)
+
+            let openTick = NSRange(location: full.location, length: 1)
+            let closeTick = NSRange(location: NSMaxRange(full) - 1, length: 1)
+            styleDelimiters([openTick, closeTick], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        func overlapsCode(_ r: NSRange) -> Bool {
+            codeSpans.contains { NSIntersectionRange($0, r).length > 0 }
+        }
+
+        // 2. Bold (**text** or __text__)
+        for match in Self.boldRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            let inner = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            guard inner.location != NSNotFound else { continue }
+            storage.addAttribute(.font, value: Self.roundedFont(size: baseSize, weight: .bold), range: inner)
+            let open = NSRange(location: full.location, length: 2)
+            let close = NSRange(location: NSMaxRange(full) - 2, length: 2)
+            styleDelimiters([open, close], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        // 3. Italic (*text*)
+        for match in Self.italicRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            let inner = match.range(at: 1)
+            storage.addAttribute(.font, value: Self.roundedFont(size: baseSize, weight: baseWeight, italic: true), range: inner)
+            let open = NSRange(location: full.location, length: 1)
+            let close = NSRange(location: NSMaxRange(full) - 1, length: 1)
+            styleDelimiters([open, close], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        // 4. Strikethrough (~~text~~)
+        for match in Self.strikeRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            let inner = match.range(at: 1)
+            storage.addAttributes([
+                .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                .foregroundColor: NSColor.secondaryLabelColor
+            ], range: inner)
+            let open = NSRange(location: full.location, length: 2)
+            let close = NSRange(location: NSMaxRange(full) - 2, length: 2)
+            styleDelimiters([open, close], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        // 5. Highlight (==text==)
+        for match in Self.highlightRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            let inner = match.range(at: 1)
+            storage.addAttribute(.backgroundColor, value: highlightBgColor, range: inner)
+            let open = NSRange(location: full.location, length: 2)
+            let close = NSRange(location: NSMaxRange(full) - 2, length: 2)
+            styleDelimiters([open, close], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        // 6. Links ([label](url))
+        for match in Self.linkRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            let labelRange = match.range(at: 1)
+            let urlRange = match.range(at: 2)
+            let urlString = ns.substring(with: urlRange)
+
+            var linkAttrs: [NSAttributedString.Key: Any] = [
+                .foregroundColor: linkColor,
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ]
+            if let url = URL(string: urlString) {
+                linkAttrs[.link] = url
+            }
+            storage.addAttributes(linkAttrs, range: labelRange)
+
+            let openBracket = NSRange(location: full.location, length: 1)
+            let tailStart = NSMaxRange(labelRange)
+            let tailRange = NSRange(location: tailStart, length: NSMaxRange(full) - tailStart)
+            styleDelimiters([openBracket, tailRange], fullToken: full, selection: selection, storage: storage, muted: syntaxMutedColor, collapsed: collapsedFont)
+        }
+
+        // 7. Inline #tags
+        for match in Self.tagRegex.matches(in: ns as String, range: lineBodyRange) {
+            let full = match.range(at: 0)
+            if overlapsCode(full) { continue }
+            storage.addAttributes([
+                .foregroundColor: accentColor,
+                .font: Self.roundedFont(size: max(12, baseSize - 0.5), weight: .semibold)
+            ], range: full)
+        }
+    }
+
+    private func styleDelimiters(
+        _ delimiters: [NSRange],
+        fullToken: NSRange,
+        selection: NSRange,
+        storage: NSTextStorage,
+        muted: NSColor,
+        collapsed: NSFont
+    ) {
+        let active = Self.selectionTouchesToken(selection, tokenRange: fullToken)
+        for d in delimiters where d.length > 0 {
+            if active {
+                storage.addAttribute(.foregroundColor, value: muted, range: d)
+            } else {
+                Self.collapseSyntax(in: storage, range: d, collapsedFont: collapsed)
+            }
+        }
+    }
+
+    private static func collapseSyntax(in storage: NSTextStorage, range: NSRange, collapsedFont: NSFont) {
+        guard range.length > 0 else { return }
+        storage.addAttributes([
+            .font: collapsedFont,
+            .foregroundColor: NSColor.clear
+        ], range: range)
+    }
+
+    private static func selectionTouchesLine(_ sel: NSRange, contentRange: NSRange) -> Bool {
+        if sel.length == 0 {
+            return sel.location >= contentRange.location && sel.location <= NSMaxRange(contentRange)
+        }
+        return NSIntersectionRange(sel, contentRange).length > 0
+    }
+
+    private static func selectionTouchesToken(_ sel: NSRange, tokenRange: NSRange) -> Bool {
+        if sel.length == 0 {
+            return sel.location >= tokenRange.location && sel.location <= NSMaxRange(tokenRange)
+        }
+        return NSIntersectionRange(sel, tokenRange).length > 0
+    }
+
+    // MARK: - Fast UTF-16 Line Matchers
+
+    private static func matchFenceOpening(_ trimmed: String) -> (marker: String, language: String)? {
+        for ch: Character in ["`", "~"] {
+            if trimmed.hasPrefix(String(repeating: ch, count: 3)) {
+                let count = trimmed.prefix(while: { $0 == ch }).count
+                let marker = String(repeating: ch, count: count)
+                let lang = trimmed.dropFirst(count).trimmingCharacters(in: .whitespaces)
+                if ch == "`" && lang.contains("`") { continue }
+                return (marker, lang)
+            }
+        }
+        return nil
+    }
+
+    private static func isThematicBreak(_ trimmed: String) -> Bool {
+        let compact = trimmed.filter { !$0.isWhitespace }
+        guard compact.count >= 3, let first = compact.first else { return false }
+        guard first == "-" || first == "*" || first == "_" else { return false }
+        return compact.allSatisfy { $0 == first }
+    }
+
+    private static func matchHeadingPrefix(_ line: String) -> (level: Int, prefixUTF16Length: Int)? {
+        let hashes = line.prefix(while: { $0 == "#" })
+        let count = hashes.count
+        guard (1...6).contains(count) else { return nil }
+        let rest = line.dropFirst(count)
+        guard rest.first == " " else { return nil }
+        return (count, count + 1)
+    }
+
+    private static func matchTaskPrefix(
+        _ line: String,
+        lineOffset: Int
+    ) -> (leadingUTF16: Int, markerRange: NSRange, bracketRange: NSRange, isChecked: Bool)? {
+        let leading = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+        let leadingLen = (leading as NSString).length
+        let rest = String(line.dropFirst(leading.count))
+        for bullet in ["- ", "* ", "+ "] where rest.hasPrefix(bullet) {
+            let afterBullet = String(rest.dropFirst(2))
+            if afterBullet.hasPrefix("[ ] ") {
+                let start = lineOffset + leadingLen
+                return (
+                    leadingLen,
+                    NSRange(location: start, length: 6),
+                    NSRange(location: start + 2, length: 3),
+                    false
+                )
+            }
+            if afterBullet.hasPrefix("[x] ") || afterBullet.hasPrefix("[X] ") {
+                let start = lineOffset + leadingLen
+                return (
+                    leadingLen,
+                    NSRange(location: start, length: 6),
+                    NSRange(location: start + 2, length: 3),
+                    true
+                )
+            }
+        }
+        return nil
+    }
+
+    private static func matchBulletPrefix(
+        _ line: String,
+        lineOffset: Int
+    ) -> (leadingUTF16: Int, markerRange: NSRange)? {
+        let leading = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+        let leadingLen = (leading as NSString).length
+        let rest = String(line.dropFirst(leading.count))
+        for bullet in ["- ", "* ", "+ "] where rest.hasPrefix(bullet) {
+            return (leadingLen, NSRange(location: lineOffset + leadingLen, length: 2))
+        }
+        return nil
+    }
+
+    private static func matchOrderedPrefix(
+        _ line: String,
+        lineOffset: Int
+    ) -> (leadingUTF16: Int, markerRange: NSRange)? {
+        let leading = String(line.prefix(while: { $0 == " " || $0 == "\t" }))
+        let leadingLen = (leading as NSString).length
+        let rest = String(line.dropFirst(leading.count))
+        let digits = rest.prefix(while: \.isNumber)
+        guard !digits.isEmpty, digits.count <= 4 else { return nil }
+        guard rest.dropFirst(digits.count).hasPrefix(". ") else { return nil }
+        return (leadingLen, NSRange(location: lineOffset + leadingLen, length: digits.count + 2))
     }
 }
