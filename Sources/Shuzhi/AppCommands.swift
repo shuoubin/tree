@@ -3,6 +3,7 @@ import ShuzhiCore
 
 enum MainSection: String, CaseIterable, Identifiable {
     case today
+    case calendar
     case stats
     case settings
 
@@ -11,6 +12,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .today: return "今日"
+        case .calendar: return "日历"
         case .stats: return "生长记录"
         case .settings: return "设置"
         }
@@ -19,6 +21,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var shortTitle: String {
         switch self {
         case .today: return "今日"
+        case .calendar: return "日历"
         case .stats: return "统计"
         case .settings: return "设置"
         }
@@ -27,6 +30,7 @@ enum MainSection: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .today: return "leaf.fill"
+        case .calendar: return "calendar"
         case .stats: return "chart.bar.xaxis"
         case .settings: return "slider.horizontal.3"
         }
@@ -37,6 +41,7 @@ enum MainSection: String, CaseIterable, Identifiable {
 @MainActor
 final class AppCommands: ObservableObject {
     @Published var section: MainSection = .today
+    @Published var calendarDate: Date = Date()
     /// True when macOS hides the real menu bar item because the menu bar is full.
     @Published var statusItemHidden = false
 
@@ -47,6 +52,13 @@ final class AppCommands: ObservableObject {
     func showMain(_ section: MainSection = .today) {
         self.section = section
         openMainWindow?()
+    }
+
+    func showCalendar(on date: Date? = nil) {
+        if let date {
+            calendarDate = date
+        }
+        showMain(.calendar)
     }
 
     func quit() {

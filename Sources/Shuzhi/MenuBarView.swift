@@ -222,7 +222,7 @@ struct MenuBarView: View {
             if let task = store.selectedTask, !task.isCompleted {
                 return task.title
             }
-            return store.tasks.isEmpty ? "先在下方添加一个任务" : "今天的任务都完成了"
+            return store.todayTasks.isEmpty ? "先在下方添加一个任务" : "今天的任务都完成了"
         case .focus, .shortBreak, .longBreak:
             return store.timer.taskTitle ?? "专注"
         }
@@ -351,7 +351,7 @@ struct MenuBarView: View {
                 Text("今日任务")
                     .font(.app(14.5, .bold))
                     .foregroundStyle(Palette.ink)
-                Text("\(completedCount) / \(store.tasks.count)")
+                Text("\(completedCount) / \(store.todayTasks.count)")
                     .font(.app(11, .medium))
                     .foregroundStyle(Palette.inkSecondary)
                 Spacer()
@@ -380,7 +380,7 @@ struct MenuBarView: View {
                 quickAddForm
             }
 
-            if store.tasks.isEmpty {
+            if store.todayTasks.isEmpty {
                 if !showQuickAdd {
                     VStack(spacing: 8) {
                         Image(systemName: "leaf")
@@ -414,7 +414,7 @@ struct MenuBarView: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 4) {
-                        ForEach(store.sortedTasks) { task in
+                        ForEach(store.todayTasks) { task in
                             MiniTaskRow(task: task)
                         }
                     }
@@ -582,7 +582,7 @@ struct MenuBarView: View {
     }
 
     private var completedCount: Int {
-        store.tasks.filter { $0.isCompleted }.count
+        store.todayTasks.filter { $0.isCompleted }.count
     }
 
     // MARK: Timer settings inside the popover
@@ -753,7 +753,7 @@ struct MenuBarView: View {
             Image(systemName: "leaf.fill")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(Palette.accent)
-            Text("今日专注 \(store.todayFocusSeconds / 60) 分钟 · 已完成 \(store.completedBranches) 枝 · 连续 \(store.streakDays) 天")
+            Text("今日专注 \(store.todayFocusSeconds / 60) 分钟 · 今日 \(store.todayCompletedBranches) 枝 · 连续 \(store.streakDays) 天")
                 .font(.app(10.5, .medium))
                 .foregroundStyle(Palette.inkSecondary)
                 .lineLimit(1)
@@ -762,6 +762,9 @@ struct MenuBarView: View {
             Menu {
                 Button("打开主窗口") {
                     commands.showMain(.today)
+                }
+                Button("打开日历") {
+                    commands.showCalendar(on: Date())
                 }
                 Button("计时设置") {
                     withAnimation(.easeInOut(duration: 0.16)) {

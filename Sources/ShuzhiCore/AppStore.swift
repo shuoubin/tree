@@ -177,7 +177,11 @@ public final class AppStore: ObservableObject {
     // MARK: Tick
 
     public func tick(at date: Date = Date()) {
+        let previousDate = now
         now = date
+        if !calendar.isDate(previousDate, inSameDayAs: date) {
+            normalizeSelection()
+        }
         guard let end = timer.endDate, date >= end else { return }
 
         switch timer.phase {
@@ -351,9 +355,8 @@ public final class AppStore: ObservableObject {
             ))
         }
 
-        let pending = tasks
+        let pending = tasks(on: date)
             .filter { !$0.isCompleted }
-            .sorted { $0.createdAt < $1.createdAt }
         var next: TaskItem?
         if let current = snapshot.taskID,
            let index = pending.firstIndex(where: { $0.id == current }),
@@ -469,24 +472,71 @@ public final class AppStore: ObservableObject {
     public func addTask(
         title: String,
         estimatedPomodoros: Int = 1,
-        minutesPerBranch: Int? = nil
+        minutesPerBranch: Int? = nil,
+        plannedDate: Date? = nil,
+        scheduledMinutesOfDay: Int? = nil
     ) -> TaskItem? {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
         let estimate = min(12, max(1, estimatedPomodoros))
         let minutes = clampedBranchMinutes(minutesPerBranch ?? settings.focusMinutes)
+        let targetDate = plannedDate ?? now
         let task = TaskItem(
             title: String(clean.prefix(80)),
             estimatedPomodoros: estimate,
             createdAt: now,
-            minutesPerBranch: minutes
+            minutesPerBranch: minutes,
+            plannedDate: targetDate,
+            scheduledMinutesOfDay: scheduledMinutesOfDay
         )
         tasks.append(task)
-        if selectedTaskID == nil || selectedTask == nil || selectedTask?.isCompleted == true {
+        if calendar.isDate(targetDate, inSameDayAs: now),
+           (selectedTaskID == nil || selectedTask == nil || selectedTask?.isCompleted == true) {
             selectedTaskID = task.id
         }
         save()
         return task
+    }
+
+    /// Updates a task's planned day and optional timeline start time.
+    public func rescheduleTask(
+        _ id: UUID,
+        plannedDate: Date,
+        scheduledMinutesOfDay: Int?
+    ) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        tasks[index].plannedDate = plannedDate
+        tasks[index].scheduledMinutesOfDay = scheduledMinutesOfDay.map { min(1439, max(0, $0)) }
+        normalizeSelection()
+        save()
+    }
+
+    /// Moves a single past uncompleted task onto today's plan list.
+    public func carryOverTaskToToday(_ id: UUID, at date: Date = Date()) {
+        guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
+        now = date
+        tasks[index].plannedDate = date
+        if selectedTaskID == nil || selectedTask == nil {
+            selectedTaskID = tasks[index].id
+        }
+        normalizeSelection()
+        save()
+    }
+
+    /// Moves all uncompleted tasks from earlier days onto today's plan list.
+    public func carryOverAllOverdueToToday(at date: Date = Date()) {
+        now = date
+        let todayStart = calendar.startOfDay(for: date)
+        var changed = false
+        for index in tasks.indices {
+            if !tasks[index].isCompleted && calendar.startOfDay(for: tasks[index].plannedDate) < todayStart {
+                tasks[index].plannedDate = date
+                changed = true
+            }
+        }
+        guard changed else { return }
+        normalizeSelection()
+        save()
     }
 
     public func toggleTaskCompletion(_ id: UUID, at date: Date = Date()) {
@@ -548,10 +598,11 @@ public final class AppStore: ObservableObject {
         }
         if let id = selectedTaskID,
            let selected = tasks.first(where: { $0.id == id }),
-           !selected.isCompleted {
+           !selected.isCompleted,
+           calendar.isDate(selected.plannedDate, inSameDayAs: now) {
             return
         }
-        selectedTaskID = tasks.first(where: { !$0.isCompleted })?.id
+        selectedTaskID = todayTasks.first(where: { !$0.isCompleted })?.id
     }
 
     // MARK: Settings / data
@@ -584,10 +635,11 @@ public final class AppStore: ObservableObject {
     public var selectedTask: TaskItem? {
         if let id = selectedTaskID,
            let task = tasks.first(where: { $0.id == id }),
-           !task.isCompleted {
+           !task.isCompleted,
+           calendar.isDate(task.plannedDate, inSameDayAs: now) {
             return task
         }
-        return tasks.first(where: { !$0.isCompleted })
+        return todayTasks.first(where: { !$0.isCompleted })
     }
 
     public var activeTask: TaskItem? {
@@ -654,6 +706,17 @@ public final class AppStore: ObservableObject {
         tasks.reduce(0) { $0 + max(0, $1.completedPomodoros) }
     }
 
+    /// Completed branches on today's tasks / focus sessions.
+    public var todayCompletedBranches: Int {
+        completedBranches(on: now)
+    }
+
+    public func completedBranches(on date: Date) -> Int {
+        let fromRecords = completedRecords(on: date)
+        let fromDayTasks = tasks(on: date).reduce(0) { $0 + max(0, $1.completedPomodoros) }
+        return max(fromRecords, fromDayTasks)
+    }
+
     /// Number of fully completed focus records that ended on a given day. This
     /// is a session-history helper; UI branch totals use `completedBranches`.
     public func completedRecords(on date: Date) -> Int {
@@ -706,9 +769,53 @@ public final class AppStore: ObservableObject {
     }
 
     public var sortedTasks: [TaskItem] {
-        tasks.sorted { lhs, rhs in
+        sortTaskList(tasks)
+    }
+
+    /// Tasks planned specifically for today (`now`). Yesterday's tasks stay on
+    /// yesterday in the Calendar instead of cluttering Today.
+    public var todayTasks: [TaskItem] {
+        tasks(on: now)
+    }
+
+    /// Tasks planned for a specific calendar day.
+    public func tasks(on date: Date) -> [TaskItem] {
+        let filtered = tasks.filter { calendar.isDate($0.plannedDate, inSameDayAs: date) }
+        return sortTaskList(filtered)
+    }
+
+    /// Uncompleted tasks planned for days before today.
+    public var overdueIncompleteTasks: [TaskItem] {
+        let todayStart = calendar.startOfDay(for: now)
+        return tasks
+            .filter { !$0.isCompleted && calendar.startOfDay(for: $0.plannedDate) < todayStart }
+            .sorted { $0.plannedDate < $1.plannedDate }
+    }
+
+    /// Focus records overlapping or ending on a specific calendar day, sorted chronologically.
+    public func records(on date: Date) -> [FocusRecord] {
+        let dayStart = calendar.startOfDay(for: date)
+        guard let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else {
+            return records.filter { calendar.isDate($0.endedAt, inSameDayAs: date) }
+        }
+        return records
+            .filter { $0.endedAt > dayStart && $0.startedAt < dayEnd }
+            .sorted { $0.startedAt < $1.startedAt }
+    }
+
+    private func sortTaskList(_ list: [TaskItem]) -> [TaskItem] {
+        list.sorted { lhs, rhs in
             if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
-            return lhs.createdAt < rhs.createdAt
+            switch (lhs.scheduledMinutesOfDay, rhs.scheduledMinutesOfDay) {
+            case let (l?, r?) where l != r:
+                return l < r
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                return lhs.createdAt < rhs.createdAt
+            }
         }
     }
 

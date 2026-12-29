@@ -38,5 +38,9 @@
     <string>树枝 · 本地专注与任务规划</string>
     <key>NSUserNotificationAlertStyle</key>
     <string>alert</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>树枝可在日历时间线中叠加显示你的本机日历日程，方便你避开会议安排专注时段。所有数据仅在本地读取，不会上传。</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>树枝可在日历时间线中叠加显示你的本机日历日程，方便你避开会议安排专注时段。所有数据仅在本地读取，不会上传。</string>
 </dict>
 </plist>

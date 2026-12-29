@@ -13,6 +13,8 @@ struct MainView: View {
                     switch commands.section {
                     case .today:
                         TodayView()
+                    case .calendar:
+                        CalendarView()
                     case .stats:
                         StatsView()
                     case .settings:

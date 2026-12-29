@@ -81,6 +81,12 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     /// Each branch can have its own countdown length. Nil means "use the
     /// default from Settings" (keeps older data files compatible).
     public var minutesPerBranch: Int?
+    /// Calendar day this plan belongs to. Older records without `plannedDate`
+    /// fall back to `createdAt` so yesterday's tasks stay on yesterday.
+    public var plannedDate: Date
+    /// Optional start time within `plannedDate` in minutes from midnight
+    /// (`0..<1440`, e.g. `540` = `09:00`). Nil means unscheduled on that day.
+    public var scheduledMinutesOfDay: Int?
 
     public init(
         id: UUID = UUID(),
@@ -90,7 +96,9 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         isCompleted: Bool = false,
         createdAt: Date = Date(),
         completedAt: Date? = nil,
-        minutesPerBranch: Int? = nil
+        minutesPerBranch: Int? = nil,
+        plannedDate: Date? = nil,
+        scheduledMinutesOfDay: Int? = nil
     ) {
         self.id = id
         self.title = title
@@ -100,6 +108,32 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.completedAt = completedAt
         self.minutesPerBranch = minutesPerBranch
+        self.plannedDate = plannedDate ?? createdAt
+        self.scheduledMinutesOfDay = scheduledMinutesOfDay.map { min(1439, max(0, $0)) }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, estimatedPomodoros, completedPomodoros, isCompleted
+        case createdAt, completedAt, minutesPerBranch, plannedDate, scheduledMinutesOfDay
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        estimatedPomodoros = try c.decodeIfPresent(Int.self, forKey: .estimatedPomodoros) ?? 1
+        completedPomodoros = try c.decodeIfPresent(Int.self, forKey: .completedPomodoros) ?? 0
+        isCompleted = try c.decodeIfPresent(Bool.self, forKey: .isCompleted) ?? false
+        let created = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        createdAt = created
+        completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        minutesPerBranch = try c.decodeIfPresent(Int.self, forKey: .minutesPerBranch)
+        plannedDate = try c.decodeIfPresent(Date.self, forKey: .plannedDate) ?? created
+        if let mins = try c.decodeIfPresent(Int.self, forKey: .scheduledMinutesOfDay) {
+            scheduledMinutesOfDay = min(1439, max(0, mins))
+        } else {
+            scheduledMinutesOfDay = nil
+        }
     }
 
     public var remainingPomodoros: Int {
@@ -109,6 +143,33 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     /// Countdown length for one branch, falling back to the current default.
     public func effectiveBranchMinutes(defaultValue: Int) -> Int {
         max(1, minutesPerBranch ?? defaultValue)
+    }
+
+    /// Total planned duration across all estimated branches in minutes.
+    public func totalPlannedMinutes(defaultValue: Int) -> Int {
+        max(1, estimatedPomodoros) * effectiveBranchMinutes(defaultValue: defaultValue)
+    }
+
+    /// Formatted start time like `"09:30"`, or nil if unscheduled.
+    public var scheduledTimeLabel: String? {
+        guard let mins = scheduledMinutesOfDay else { return nil }
+        let h = (mins / 60) % 24
+        let m = mins % 60
+        return String(format: "%02d:%02d", h, m)
+    }
+
+    /// Concrete start/end dates on `plannedDate` when scheduled on the timeline.
+    public func scheduledInterval(
+        calendar: Calendar = .autoupdatingCurrent,
+        defaultBranchMinutes: Int
+    ) -> (start: Date, end: Date)? {
+        guard let mins = scheduledMinutesOfDay else { return nil }
+        let dayStart = calendar.startOfDay(for: plannedDate)
+        guard let start = calendar.date(byAdding: .minute, value: mins, to: dayStart) else {
+            return nil
+        }
+        let durationSeconds = TimeInterval(totalPlannedMinutes(defaultValue: defaultBranchMinutes) * 60)
+        return (start, start.addingTimeInterval(durationSeconds))
     }
 }
 

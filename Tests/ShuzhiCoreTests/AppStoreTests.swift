@@ -462,6 +462,60 @@ struct AppStoreTests {
         #expect(events.isEmpty)
     }
 
+    @Test func todayTasksExcludeYesterdayAndSupportCarryOverAndCalendarSchedule() throws {
+        let calendar = Calendar.current
+        let yesterday = calendar.startOfDay(for: base).addingTimeInterval(10 * 3600)
+        let today = calendar.date(byAdding: .day, value: 1, to: yesterday)!
+        let tomorrow = calendar.date(byAdding: .day, value: 2, to: yesterday)!
+
+        let (store, dir) = makeStore(launchDate: yesterday)
+        defer { cleanup(dir) }
+
+        let doneYesterday = makeTask(store, "昨天已完成", estimate: 1)
+        store.toggleTaskCompletion(doneYesterday.id, at: yesterday.addingTimeInterval(600))
+        let unfinishedYesterday = makeTask(store, "昨天未完成", estimate: 2)
+        #expect(store.todayTasks.count == 2)
+
+        // Advance clock to Today: yesterday's tasks must no longer appear in todayTasks or selectedTask.
+        store.tick(at: today)
+        #expect(store.todayTasks.isEmpty)
+        #expect(store.selectedTask == nil)
+        #expect(store.tasks(on: yesterday).count == 2)
+        #expect(store.overdueIncompleteTasks.map(\.id) == [unfinishedYesterday.id])
+
+        // Schedule a task for Tomorrow at 09:30 via Calendar: should stay on tomorrow.
+        let tomorrowTask = store.addTask(
+            title: "明天的日历计划",
+            estimatedPomodoros: 2,
+            minutesPerBranch: 30,
+            plannedDate: tomorrow,
+            scheduledMinutesOfDay: 9 * 60 + 30
+        )!
+        #expect(tomorrowTask.scheduledTimeLabel == "09:30")
+        let interval = tomorrowTask.scheduledInterval(calendar: calendar, defaultBranchMinutes: 25)
+        #expect(interval != nil)
+        #expect(Int(interval!.end.timeIntervalSince(interval!.start)) == 60 * 60)
+        #expect(store.todayTasks.isEmpty)
+        #expect(store.tasks(on: tomorrow).map(\.id) == [tomorrowTask.id])
+
+        // Carry over yesterday's unfinished task onto Today.
+        store.carryOverAllOverdueToToday(at: today)
+        #expect(store.overdueIncompleteTasks.isEmpty)
+        #expect(store.todayTasks.map(\.id) == [unfinishedYesterday.id])
+        #expect(store.selectedTask?.id == unfinishedYesterday.id)
+        #expect(store.tasks(on: yesterday).map(\.id) == [doneYesterday.id])
+
+        // Legacy JSON without plannedDate defaults plannedDate to createdAt.
+        let legacyJSON = """
+        {"id":"22222222-2222-2222-2222-222222222222","title":"旧数据任务",
+         "estimatedPomodoros":1,"completedPomodoros":0,"isCompleted":false,
+         "createdAt":1700000000}
+        """
+        let decoded = try JSONDecoder().decode(TaskItem.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.plannedDate == decoded.createdAt)
+        #expect(decoded.scheduledMinutesOfDay == nil)
+    }
+
     @Test func settingsAreClamped() {
         let (store, dir) = makeStore()
         defer { cleanup(dir) }

@@ -76,8 +76,8 @@ struct TodayView: View {
                 fill: Palette.accentSoft
             )
             StatTile(
-                title: "已完成树枝",
-                value: "\(store.completedBranches)",
+                title: "今日树枝",
+                value: "\(store.todayCompletedBranches)",
                 unit: "枝",
                 icon: "leaf.fill",
                 tint: Palette.accentStrong,
@@ -330,7 +330,7 @@ private struct FocusCard: View {
         switch store.timer.phase {
         case .idle:
             if store.selectedTask != nil { return "当前任务" }
-            return store.tasks.isEmpty ? "开始规划" : "今日完成"
+            return store.todayTasks.isEmpty ? "开始规划" : "今日完成"
         case .focus: return store.timer.isPaused ? "暂停在" : "正在为这件事生长"
         case .shortBreak, .longBreak: return "刚刚为这件事生长"
         }
@@ -340,7 +340,7 @@ private struct FocusCard: View {
         switch store.timer.phase {
         case .idle:
             if let task = store.selectedTask { return task.title }
-            return store.tasks.isEmpty ? "先添加一个任务" : "今天的任务都完成了"
+            return store.todayTasks.isEmpty ? "先添加一个任务" : "今天的任务都完成了"
         case .focus:
             return store.timer.taskTitle ?? "专注"
         case .shortBreak, .longBreak:
@@ -443,7 +443,7 @@ private struct FocusCard: View {
             case .idle:
                 if canStart {
                     Text("这一枝 \(store.selectedTaskMinutesPerBranch) 分钟，完成后就会长出一枝。")
-                } else if store.tasks.isEmpty {
+                } else if store.todayTasks.isEmpty {
                     Text("在右侧添加一个任务，就可以开始生长。")
                 } else {
                     Text("今天的任务都已长成，可以再加一个新任务。")
@@ -507,12 +507,14 @@ private struct FocusCard: View {
 
 private struct TasksCard: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var commands: AppCommands
 
     @State private var newTitle = ""
     @State private var estimate = 1
     @State private var branchMinutes: Int?
     @State private var showCustomDuration = false
     @State private var customDurationDraft = ""
+    @State private var hideOverdueBanner = false
     @FocusState private var addFieldFocused: Bool
 
     var body: some View {
@@ -526,17 +528,21 @@ private struct TasksCard: View {
             )
             addRow
 
-            if store.tasks.isEmpty {
+            if !hideOverdueBanner && !store.overdueIncompleteTasks.isEmpty {
+                overdueBanner
+            }
+
+            if store.todayTasks.isEmpty {
                 EmptyHint(
                     icon: "leaf",
                     title: "今天想长出什么？",
-                    detail: "在上面的输入框里写下一个任务，\n再决定它需要几根树枝。"
+                    detail: "在上面的输入框里写下一个任务，\n或在「日历」中查看过往与规划未来日程。"
                 )
                 .frame(maxHeight: .infinity)
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 5) {
-                        ForEach(store.sortedTasks) { task in
+                        ForEach(store.todayTasks) { task in
                             TaskRow(task: task)
                         }
                     }
@@ -568,11 +574,11 @@ private struct TasksCard: View {
             Text("今日任务")
                 .font(.app(18, .bold))
                 .foregroundStyle(Palette.ink)
-            Text("\(completedCount) / \(store.tasks.count) 完成")
+            Text("\(completedCount) / \(store.todayTasks.count) 完成")
                 .font(.app(11.5, .medium))
                 .foregroundStyle(Palette.inkSecondary)
             Spacer()
-            if !store.tasks.isEmpty && completedCount == store.tasks.count {
+            if !store.todayTasks.isEmpty && completedCount == store.todayTasks.count {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.system(size: 11, weight: .semibold))
@@ -581,16 +587,91 @@ private struct TasksCard: View {
                 }
                 .foregroundStyle(Palette.accentStrong)
             }
+            Button {
+                commands.showCalendar(on: Date())
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "calendar")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("日历")
+                        .font(.app(11, .semibold))
+                }
+                .foregroundStyle(Palette.inkSecondary)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(Capsule().fill(Palette.cardSoft))
+                .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("在日历时间线中查看与排期")
         }
     }
 
+    private var overdueBanner: some View {
+        let count = store.overdueIncompleteTasks.count
+        return HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Palette.amber)
+            Text("过去还有 \(count) 项未完成计划")
+                .font(.app(11.5, .semibold))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("顺延到今天") {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    store.carryOverAllOverdueToToday()
+                }
+            }
+            .buttonStyle(.plain)
+            .font(.app(11, .bold))
+            .foregroundStyle(Palette.accentStrong)
+            .padding(.horizontal, 8)
+            .frame(height: 23)
+            .background(Capsule().fill(Palette.accentSoft))
+
+            Button("日历查看") {
+                commands.showCalendar(on: store.overdueIncompleteTasks.last?.plannedDate)
+            }
+            .buttonStyle(.plain)
+            .font(.app(11, .semibold))
+            .foregroundStyle(Palette.inkSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 23)
+            .background(Capsule().fill(Palette.card))
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    hideOverdueBanner = true
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Palette.inkTertiary)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .help("收起提示")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(Palette.amberSoft.opacity(0.65))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Palette.amber.opacity(0.18), lineWidth: 1)
+        )
+    }
+
     private var completedCount: Int {
-        store.tasks.filter { $0.isCompleted }.count
+        store.todayTasks.filter { $0.isCompleted }.count
     }
 
     private var completionRatio: Double {
-        guard !store.tasks.isEmpty else { return 0 }
-        return Double(completedCount) / Double(store.tasks.count)
+        guard !store.todayTasks.isEmpty else { return 0 }
+        return Double(completedCount) / Double(store.todayTasks.count)
     }
 
     private var canAdd: Bool {
@@ -757,6 +838,14 @@ private struct TaskRow: View {
                 }
 
                 HStack(spacing: 5) {
+                    if let scheduled = task.scheduledTimeLabel {
+                        Text(scheduled)
+                            .font(.number(10, .semibold))
+                            .foregroundStyle(Palette.accentStrong)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Palette.accentSoft))
+                    }
                     Image(systemName: "leaf.fill")
                         .font(.system(size: 8, weight: .semibold))
                     Text("\(task.completedPomodoros) / \(task.estimatedPomodoros) 枝")
