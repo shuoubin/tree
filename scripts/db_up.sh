@@ -7,6 +7,20 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export SHUZHI_PG_DATA="${SHUZHI_PG_DATA:-/Users/ldh/data/tree}"
 
 mkdir -p "$SHUZHI_PG_DATA"
+
+if ! docker info >/dev/null 2>&1; then
+  if [[ -d "/Applications/Docker.app" ]]; then
+    echo "==> Docker daemon not running; starting Docker Desktop in background..."
+    open -g -j -a Docker || true
+    for _ in $(seq 1 45); do
+      if docker info >/dev/null 2>&1; then
+        break
+      fi
+      sleep 1
+    done
+  fi
+fi
+
 echo "==> PostgreSQL data directory: $SHUZHI_PG_DATA"
 docker compose -f "$ROOT/docker-compose.yml" up -d
 

@@ -40,20 +40,36 @@ struct MenuBarView: View {
     }
 
     private var databaseWarning: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10, weight: .semibold))
-            Text("PostgreSQL 未连接，请先运行 ./scripts/db_up.sh 后重启")
+        HStack(spacing: 7) {
+            if store.isReconnectingStorage {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(store.isReconnectingStorage ? "正在启动 PostgreSQL 并连接…" : "PostgreSQL 未连接")
                 .font(.app(10.5, .semibold))
-                .lineLimit(2)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if !store.isReconnectingStorage {
+                Button("启动重连") {
+                    store.reconnectStorage()
+                }
+                .buttonStyle(.plain)
+                .font(.app(10.5, .bold))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Palette.card))
+            }
         }
-        .foregroundStyle(Palette.danger)
-        .padding(.horizontal, 8)
+        .foregroundStyle(store.isReconnectingStorage ? Palette.ink : Palette.danger)
+        .padding(.horizontal, 9)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Palette.dangerSoft)
+                .fill(store.isReconnectingStorage ? Palette.amberSoft : Palette.dangerSoft)
         )
     }
 

@@ -17,6 +17,8 @@ public final class AppStore: ObservableObject {
     @Published public private(set) var now: Date = Date()
     /// Non-nil when PostgreSQL could not be reached or a write failed.
     @Published public private(set) var storageError: String?
+    /// True while starting Docker / PostgreSQL and reconnecting in the background.
+    @Published public private(set) var isReconnectingStorage = false
 
     public var eventHandler: ((StoreEvent) -> Void)?
     /// Human-readable description shown in Settings.
@@ -64,6 +66,61 @@ public final class AppStore: ObservableObject {
 
         if tickerEnabled {
             startTicker()
+            if !storageReady, storage is PostgresStore {
+                reconnectStorage()
+            }
+        }
+    }
+
+    /// Starts Docker / PostgreSQL in the background if needed and reloads state
+    /// once the database becomes reachable, without requiring an app restart.
+    public func reconnectStorage() {
+        guard !isReconnectingStorage else { return }
+        if storageReady, storageError == nil { return }
+
+        isReconnectingStorage = true
+        storageError = "正在启动本机 PostgreSQL（Docker）并连接数据库…"
+
+        let pgDatabase = (storage as? PostgresStore)?.databaseName ?? PostgresConfig.userDatabase
+        let pgContainer = (storage as? PostgresStore)?.containerName ?? PostgresConfig.containerName
+        let isPostgres = storage is PostgresStore
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            if isPostgres {
+                _ = PostgresStore.ensureServiceRunningInBackground(
+                    containerName: pgContainer,
+                    databaseName: pgDatabase
+                )
+            }
+            await MainActor.run { [weak self] in
+                self?.finishStorageReconnect()
+            }
+        }
+    }
+
+    private func finishStorageReconnect() {
+        defer { isReconnectingStorage = false }
+        if storageReady {
+            saveNow()
+            return
+        }
+        do {
+            let loaded = try storage.load()
+            storageReady = true
+            storageError = nil
+            let current = Date()
+            now = current
+            tasks = loaded?.tasks ?? []
+            records = loaded?.records ?? []
+            settings = loaded?.settings ?? AppSettings()
+            timer = loaded?.timer ?? TimerState()
+            selectedTaskID = loaded?.selectedTaskID
+            sanitizeSettings()
+            reconcileAfterLaunch(at: current)
+            normalizeSelection()
+        } catch {
+            storageError = "无法连接 PostgreSQL。请确认 Docker Desktop 已启动（或运行 ./scripts/db_up.sh），然后点击「启动并重连」。"
+            fputs("[Shuzhi] PostgreSQL reconnect failed: \(error)\n", stderr)
         }
     }
 

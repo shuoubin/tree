@@ -112,6 +112,79 @@ public final class PostgresStore: StateStorage {
         (try? PostgresStore(databaseName: testDatabase).load()) != nil
     }
 
+    /// Launches Docker Desktop in the background if needed and starts the
+    /// PostgreSQL container. Safe to call off the main thread so the UI stays
+    /// responsive right after a Mac reboot.
+    public static func ensureServiceRunningInBackground(
+        containerName: String = PostgresConfig.containerName,
+        databaseName: String = PostgresConfig.userDatabase,
+        username: String = PostgresConfig.username,
+        password: String = PostgresConfig.password
+    ) -> Bool {
+        guard let docker = locateDocker() else { return false }
+
+        func execDocker(_ args: [String]) -> (status: Int32, output: String) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: docker)
+            process.arguments = args
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + (env["PATH"] ?? "")
+            env["PGPASSWORD"] = password
+            process.environment = env
+            let out = Pipe()
+            process.standardOutput = out
+            process.standardError = Pipe()
+            do {
+                try process.run()
+            } catch {
+                return (-1, "")
+            }
+            let data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(data: data, encoding: .utf8) ?? "")
+        }
+
+        // 1. Ensure Docker daemon is running (auto-launch Docker.app after reboot).
+        if execDocker(["info"]).status != 0 {
+            if FileManager.default.fileExists(atPath: "/Applications/Docker.app") {
+                let openProc = Process()
+                openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                openProc.arguments = ["-g", "-j", "-a", "Docker"]
+                try? openProc.run()
+                openProc.waitUntilExit()
+
+                var daemonUp = false
+                for _ in 0..<45 {
+                    if execDocker(["info"]).status == 0 {
+                        daemonUp = true
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
+                if !daemonUp { return false }
+            } else {
+                return false
+            }
+        }
+
+        // 2. Ensure the shuzhi-postgres container is running.
+        let inspect = execDocker(["inspect", "-f", "{{.State.Running}}", containerName])
+        guard inspect.status == 0 else { return false }
+        if inspect.output.trimmingCharacters(in: .whitespacesAndNewlines) != "true" {
+            _ = execDocker(["start", containerName])
+        }
+
+        // 3. Wait for PostgreSQL inside the container to accept connections.
+        for _ in 0..<25 {
+            let ready = execDocker(["exec", containerName, "pg_isready", "-U", username, "-d", databaseName])
+            if ready.status == 0 && ready.output.contains("accepting connections") {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.6)
+        }
+        return false
+    }
+
     // MARK: StateStorage
 
     public func load() throws -> PersistedState? {

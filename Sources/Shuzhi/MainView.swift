@@ -27,27 +27,44 @@ struct MainView: View {
             .background(Palette.paper)
 
             if let error = store.storageError {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Palette.danger)
-                        .padding(.top, 1)
+                HStack(alignment: .center, spacing: 10) {
+                    if store.isReconnectingStorage {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Palette.danger)
+                    }
                     Text(error)
                         .font(.app(12, .semibold))
-                        .foregroundStyle(Palette.danger)
+                        .foregroundStyle(store.isReconnectingStorage ? Palette.ink : Palette.danger)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 8)
+                    if !store.isReconnectingStorage {
+                        Button("启动并重连") {
+                            store.reconnectStorage()
+                        }
+                        .buttonStyle(PillButtonStyle(
+                            fill: Palette.card,
+                            foreground: Palette.ink,
+                            height: 28,
+                            expand: false,
+                            fontSize: 11.5,
+                            stroke: Palette.danger.opacity(0.25)
+                        ))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .frame(maxWidth: 720)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Palette.dangerSoft)
+                        .fill(store.isReconnectingStorage ? Palette.amberSoft : Palette.dangerSoft)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(Palette.danger.opacity(0.25), lineWidth: 1)
+                        .stroke((store.isReconnectingStorage ? Palette.amber : Palette.danger).opacity(0.25), lineWidth: 1)
                 )
                 .shadow(color: Palette.shadow, radius: 10, x: 0, y: 4)
                 .padding(.top, 46)
