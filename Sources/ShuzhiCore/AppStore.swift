@@ -1089,17 +1089,21 @@ public final class AppStore: ObservableObject {
         return dayNotes.compactMap(\.mood).first
     }
 
-    /// Generates a concise focus/task summary block for inserting into a diary or review note.
+    /// Generates a Markdown focus/task summary block for inserting into a diary or review note.
     public func focusSummaryText(for date: Date) -> String {
         let mins = focusSeconds(on: date) / 60
         let branches = completedBranches(on: date)
         let dayTasks = tasks(on: date)
         var lines: [String] = [
-            "【生长小结】专注 \(mins) 分钟 · 完成 \(branches) 枝"
+            "### 🌿 生长小结",
+            "> 当日专注 **\(mins) 分钟** · 完成 **\(branches) 枝**"
         ]
-        for task in dayTasks {
-            let mark = task.isCompleted ? "✓" : "○"
-            lines.append("\(mark) \(task.title)（\(task.completedPomodoros)/\(task.estimatedPomodoros) 枝）")
+        if !dayTasks.isEmpty {
+            lines.append("")
+            for task in dayTasks {
+                let box = task.isCompleted ? "[x]" : "[ ]"
+                lines.append("- \(box) \(task.title)（`\(task.completedPomodoros)/\(task.estimatedPomodoros) 枝`）")
+            }
         }
         return lines.joined(separator: "\n")
     }

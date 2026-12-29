@@ -1032,27 +1032,12 @@ private struct NoteEditorCard: View {
                         checklistSection
                     }
 
-                    ZStack(alignment: .topLeading) {
-                        if bodyDraft.isEmpty {
-                            Text("写下此刻的想法、日记或心情…\n支持随手输入 #灵感 #读书 #周记 等标签自动归类。")
-                                .font(.app(14, .regular))
-                                .foregroundStyle(Palette.inkTertiary)
-                                .lineSpacing(5)
-                                .padding(.top, 6)
-                                .padding(.leading, 4)
-                                .allowsHitTesting(false)
-                        }
-
-                        TextEditor(text: $bodyDraft)
-                            .font(.app(14, .regular))
-                            .foregroundStyle(Palette.ink)
-                            .lineSpacing(5)
-                            .scrollContentBackground(.hidden)
-                            .disabled(note.isTrashed)
-                            .frame(minHeight: 280)
-                            .onChange(of: bodyDraft) { newValue in
-                                store.updateNoteBody(note.id, body: newValue)
-                            }
+                    MarkdownNoteEditor(
+                        text: $bodyDraft,
+                        isDisabled: note.isTrashed
+                    )
+                    .onChange(of: bodyDraft) { newValue in
+                        store.updateNoteBody(note.id, body: newValue)
                     }
                 }
                 .padding(.horizontal, 20)

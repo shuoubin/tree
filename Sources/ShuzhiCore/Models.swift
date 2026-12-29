@@ -466,16 +466,17 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? created
     }
 
-    /// Mimics macOS Notes: falls back to the first non-empty body/checklist line when title is blank.
+    /// Mimics macOS Notes / Typora: falls back to the first non-empty body/checklist line
+    /// with Markdown markers stripped cleanly.
     public var displayTitle: String {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanTitle = MarkdownParser.plainPreview(from: title)
         if !cleanTitle.isEmpty {
             return cleanTitle
         }
         if let firstBodyLine = body
             .split(whereSeparator: \.isNewline)
-            .map({ $0.trimmingCharacters(in: .whitespaces) })
-            .first(where: { !$0.isEmpty }) {
+            .map({ MarkdownParser.plainPreview(from: String($0)) })
+            .first(where: { !$0.isEmpty && !isFenceOrRuleLine($0) }) {
             return String(firstBodyLine.prefix(48))
         }
         if let firstCheck = checklist.first(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) {
@@ -484,13 +485,13 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         return "新建\(kind.shortTitle)"
     }
 
-    /// Second-line preview shown in list/gallery cards, similar to macOS Notes.
+    /// Second-line preview shown in list/gallery cards, with Markdown markers stripped.
     public var previewSnippet: String {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let lines = body
             .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .map { MarkdownParser.plainPreview(from: String($0)) }
+            .filter { !$0.isEmpty && !isFenceOrRuleLine($0) }
         let bodyLines = cleanTitle.isEmpty ? Array(lines.dropFirst()) : lines
         if let line = bodyLines.first {
             return String(line.prefix(90))
@@ -501,6 +502,10 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
             return firstItem.isEmpty ? "清单 \(done)/\(checklist.count)" : "\(done)/\(checklist.count) · \(firstItem)"
         }
         return "暂无附加文本"
+    }
+
+    private func isFenceOrRuleLine(_ line: String) -> Bool {
+        line.hasPrefix("```") || line.hasPrefix("~~~") || line == "---" || line == "***"
     }
 
     public var characterCount: Int {

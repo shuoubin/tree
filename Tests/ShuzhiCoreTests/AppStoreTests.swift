@@ -535,7 +535,7 @@ struct AppStoreTests {
             entryDate: base,
             at: base
         )
-        #expect(idea.displayTitle == "# 一级标题不应算标签")
+        #expect(idea.displayTitle == "一级标题不应算标签")
         #expect(idea.extractedTags == ["灵感", "阅读2026"])
         #expect(store.allNoteTags.contains("灵感"))
         #expect(store.allNoteTags.contains("阅读2026"))
@@ -576,6 +576,63 @@ struct AppStoreTests {
         let reloaded = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
         #expect(reloaded.activeNotes.count == 2)
         #expect(reloaded.primaryMood(on: base) == .happy)
+    }
+
+    @Test func markdownParserBlocksTaskTogglingAndInPlaceEdit() {
+        let md = """
+        # 今日随笔
+
+        这是一段包含 **加粗** 与 `代码` 的正文。
+
+        > 向下扎根，向上生长。
+
+        - [ ] 完成第一枝
+        - [x] 写下复盘
+
+        ```swift
+        let branches = 4
+        ```
+
+        | 阶段 | 时长 |
+        | --- | --- |
+        | 专注 | 25m |
+
+        ---
+        """
+
+        let blocks = MarkdownParser.parse(md)
+        #expect(blocks.contains { $0.kind == .heading(level: 1, text: "今日随笔") })
+        #expect(blocks.contains { $0.kind == .blockquote(lines: ["向下扎根，向上生长。"]) })
+        #expect(blocks.contains { $0.kind == .taskItem(indent: 0, isChecked: false, text: "完成第一枝") })
+        #expect(blocks.contains { $0.kind == .taskItem(indent: 0, isChecked: true, text: "写下复盘") })
+        #expect(blocks.contains { $0.kind == .codeBlock(language: "swift", code: "let branches = 4") })
+        #expect(blocks.contains { $0.kind == .table(headers: ["阶段", "时长"], rows: [["专注", "25m"]]) })
+        #expect(blocks.contains { $0.kind == .thematicBreak })
+
+        // Toggle unchecked task directly in preview
+        let taskBlock = blocks.first {
+            if case .taskItem(_, false, _) = $0.kind { return true }
+            return false
+        }!
+        let toggled = MarkdownParser.toggleTaskCheckbox(in: md, atLine: taskBlock.lineRange.lowerBound)
+        let reparsed = MarkdownParser.parse(toggled)
+        #expect(reparsed.contains { $0.kind == .taskItem(indent: 0, isChecked: true, text: "完成第一枝") })
+
+        // In-place multi-line edit of paragraph block preserves surrounding document
+        let paraBlock = reparsed.first {
+            if case .paragraph = $0.kind { return true }
+            return false
+        }!
+        let edited = MarkdownParser.replaceLines(
+            in: toggled,
+            range: paraBlock.lineRange,
+            with: "## 新增小节\n扩展成两行内容"
+        )
+        #expect(edited.newRange.count == 2)
+        let afterEdit = MarkdownParser.parse(edited.updatedMarkdown)
+        #expect(afterEdit.contains { $0.kind == .heading(level: 2, text: "新增小节") })
+        #expect(afterEdit.contains { $0.kind == .paragraph(text: "扩展成两行内容") })
+        #expect(afterEdit.contains { $0.kind == .codeBlock(language: "swift", code: "let branches = 4") })
     }
 
     @Test func settingsAreClamped() {
