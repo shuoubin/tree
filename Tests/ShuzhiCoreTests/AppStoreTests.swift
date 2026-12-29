@@ -651,6 +651,53 @@ struct AppStoreTests {
         #expect(store.settings.longBreakEvery == 8)
     }
 
+    @Test func carryOverKeepsYesterdayBranchesAndStartsTodayFresh() {
+        let calendar = Calendar.current
+        let yesterday = calendar.startOfDay(for: base).addingTimeInterval(10 * 3600)
+        let today = calendar.date(byAdding: .day, value: 1, to: yesterday)!
+        let (store, dir) = makeStore(launchDate: yesterday)
+        defer { cleanup(dir) }
+
+        let task = store.addTask(title: "基础代码看完", estimatedPomodoros: 4)!
+        for i in 0..<3 {
+            let start = yesterday.addingTimeInterval(TimeInterval(i * 2000))
+            _ = store.startFocus(taskID: task.id, at: start)
+            store.tick(at: start.addingTimeInterval(1501))
+            store.skipBreak(at: start.addingTimeInterval(1510))
+        }
+        #expect(store.tasks.first(where: { $0.id == task.id })?.completedPomodoros == 3)
+
+        store.tick(at: today)
+        store.carryOverAllOverdueToToday(at: today)
+
+        // Today's task only needs the 1 remaining branch, starting at 0 done.
+        let carried = store.tasks.first(where: { $0.id == task.id })!
+        #expect(carried.completedPomodoros == 0)
+        #expect(carried.estimatedPomodoros == 1)
+        #expect(store.todayCompletedBranches == 0)
+        #expect(store.timer.phase == .idle)
+        // Yesterday's 3 completed branches stay archived on yesterday.
+        #expect(store.tasks(on: yesterday).filter(\.isCompleted).first?.completedPomodoros == 3)
+
+        // Finishing the one remaining branch counts exactly 1 for today.
+        #expect(store.startFocus(taskID: task.id, at: today))
+        store.tick(at: today.addingTimeInterval(1501))
+        #expect(store.todayCompletedBranches == 1)
+    }
+
+    @Test func startingTaskSkipsPendingBreakSuggestion() {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+        let a = makeTask(store, "A", estimate: 2)
+        let b = makeTask(store, "B", estimate: 2)
+        _ = store.startFocus(taskID: a.id, at: base)
+        store.tick(at: base.addingTimeInterval(1501))
+        #expect(store.timer.isWaitingForBreak)
+        #expect(store.startFocus(taskID: b.id, at: base.addingTimeInterval(1520)))
+        #expect(store.timer.phase == .focus)
+        #expect(store.timer.taskID == b.id)
+    }
+
     // MARK: - LifeOS Integration & Multi-Model Factory Tests
 
     private struct RecordingMockLLMClient: LLMClient {

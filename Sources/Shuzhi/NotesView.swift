@@ -1006,6 +1006,8 @@ private struct NoteEditorCard: View {
 
     @State private var titleDraft: String
     @State private var bodyDraft: String
+    @State private var editorInsertion: MarkdownInsertionRequest?
+    @AppStorage("shuzhi.markdown.liveMode") private var isLiveMode = true
 
     init(note: NoteItem) {
         self.note = note
@@ -1030,7 +1032,7 @@ private struct NoteEditorCard: View {
                         store.updateNoteTitle(note.id, title: newValue)
                     }
 
-                if !note.attachments.isEmpty {
+                if !unreferencedAttachments.isEmpty {
                     attachmentGalleryStrip
                 }
 
@@ -1043,7 +1045,11 @@ private struct NoteEditorCard: View {
 
                 MarkdownNoteEditor(
                     text: $bodyDraft,
-                    isDisabled: note.isTrashed
+                    isDisabled: note.isTrashed,
+                    externalInsertion: $editorInsertion,
+                    onSaveInlineImage: { data, filename in
+                        try? store.attachImageToNote(note.id, imageData: data, filename: filename)?.relativePath
+                    }
                 )
                 .onChange(of: bodyDraft) { newValue in
                     store.updateNoteBody(note.id, body: newValue)
@@ -1304,23 +1310,6 @@ private struct NoteEditorCard: View {
 
             if !note.isTrashed {
                 Button {
-                    pickOrPasteImageAttachment()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("插图")
-                            .font(.app(11, .semibold))
-                    }
-                    .foregroundStyle(Palette.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 26)
-                    .background(Capsule().fill(Palette.cardSoft))
-                }
-                .buttonStyle(.plain)
-                .help("从本机选择图片或粘贴剪贴板截图作为备忘附件")
-
-                Button {
                     _ = store.addNoteChecklistItem(note.id)
                 } label: {
                     HStack(spacing: 5) {
@@ -1379,11 +1368,35 @@ private struct NoteEditorCard: View {
                     bodyDraft += prefix
                     store.updateNoteBody(note.id, body: bodyDraft)
                 } label: {
-                    Text("# 添加标签")
-                        .font(.app(10.5, .semibold))
-                        .foregroundStyle(Palette.inkSecondary)
+                    Text("# 标签")
+                        .font(.app(10.5, .medium))
+                        .foregroundStyle(Palette.inkTertiary)
                 }
                 .buttonStyle(.plain)
+
+                Text("·")
+                    .font(.app(10, .regular))
+                    .foregroundStyle(Palette.lineStrong)
+
+                // Typora-style understated footer status-bar toggle for Source / Live mode (⌘/)
+                Button {
+                    isLiveMode.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.system(size: 9.5, weight: .medium))
+                        if !isLiveMode {
+                            Text("源码")
+                                .font(.app(10, .medium))
+                        }
+                    }
+                    .foregroundStyle(isLiveMode ? Palette.inkTertiary.opacity(0.8) : Palette.inkSecondary)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isLiveMode ? "切换为 Markdown 源码视图 (⌘/)" : "返回即时预览视图 (⌘/)")
             }
         }
         .padding(.horizontal, 16)
@@ -1391,23 +1404,32 @@ private struct NoteEditorCard: View {
     }
 
     private func insertFocusSummary() {
-        let block = store.focusSummaryText(for: note.entryDate)
-        if bodyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            bodyDraft = block + "\n\n"
-        } else {
-            bodyDraft += "\n\n" + block
-        }
-        store.updateNoteBody(note.id, body: bodyDraft)
+        let block = store.focusSummaryText(for: note.entryDate) + "\n"
+        editorInsertion = MarkdownInsertionRequest(
+            id: UUID(),
+            kind: .block(block, cursorOffsetFromEnd: 0)
+        )
+    }
+
+    private var unreferencedAttachments: [NoteAttachment] {
+        note.attachments.filter { !bodyDraft.contains($0.relativePath) }
     }
 
     private var attachmentGalleryStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(note.attachments) { att in
+                ForEach(unreferencedAttachments) { att in
                     let fileURL = LocalFileVault.resolveURL(relativePath: att.relativePath)
                     ZStack(alignment: .topTrailing) {
                         Button {
-                            NSWorkspace.shared.open(fileURL)
+                            if !note.isTrashed {
+                                editorInsertion = MarkdownInsertionRequest(
+                                    id: UUID(),
+                                    kind: .inlineImages([(alt: att.filename, path: att.relativePath)])
+                                )
+                            } else {
+                                NSWorkspace.shared.open(fileURL)
+                            }
                         } label: {
                             Group {
                                 if let nsImage = NSImage(contentsOf: fileURL) {
@@ -1434,7 +1456,7 @@ private struct NoteEditorCard: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .help("点击预览原图：\(att.filename)")
+                        .help("点击在当前光标位置插入此图片：\(att.filename)")
 
                         if !note.isTrashed {
                             Button {
@@ -1456,26 +1478,25 @@ private struct NoteEditorCard: View {
     }
 
     private func pickOrPasteImageAttachment() {
-        // If clipboard currently holds an image (e.g. screenshot), offer or pick file
-        let pb = NSPasteboard.general
-        if let img = NSImage(pasteboard: pb),
-           let tiff = img.tiffRepresentation,
-           let rep = NSBitmapImageRep(data: tiff),
-           let png = rep.representation(using: .png, properties: [:]) {
-            _ = try? store.attachImageToNote(note.id, imageData: png, filename: "剪贴板截图.png")
-            return
-        }
-
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .gif]
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .gif, .tiff]
         panel.prompt = "插入图片"
         if panel.runModal() == .OK {
+            var inserted: [(alt: String, path: String)] = []
             for url in panel.urls {
-                if let data = try? Data(contentsOf: url) {
-                    _ = try? store.attachImageToNote(note.id, imageData: data, filename: url.lastPathComponent)
+                if let data = try? Data(contentsOf: url),
+                   let att = try? store.attachImageToNote(note.id, imageData: data, filename: url.lastPathComponent) {
+                    let alt = url.deletingPathExtension().lastPathComponent
+                    inserted.append((alt: alt, path: att.relativePath))
                 }
+            }
+            if !inserted.isEmpty {
+                editorInsertion = MarkdownInsertionRequest(
+                    id: UUID(),
+                    kind: .inlineImages(inserted)
+                )
             }
         }
     }

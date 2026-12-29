@@ -211,20 +211,103 @@ public final class AppStore: ObservableObject {
         ticker = timer
     }
 
-    /// Handles a timer that elapsed while the app was closed.
+    /// Handles a timer that elapsed while the app was closed, clears stale
+    /// previous-day waiting breaks, and splits any prior-day completed branches
+    /// out of tasks carried over onto today.
     private func reconcileAfterLaunch(at date: Date) {
-        guard let end = timer.endDate, date >= end else { return }
-        switch timer.phase {
-        case .focus:
-            completeFocus(endedAt: end, autoStartBreak: false, currentDate: date)
-            save()
-        case .shortBreak, .longBreak:
-            completeBreak()
-            save()
-        case .idle:
-            timer.endDate = nil
+        var mutated = false
+        if let end = timer.endDate, date >= end {
+            switch timer.phase {
+            case .focus:
+                completeFocus(endedAt: end, autoStartBreak: false, currentDate: date)
+                mutated = true
+            case .shortBreak, .longBreak:
+                completeBreak(at: date)
+                mutated = true
+            case .idle:
+                timer.endDate = nil
+                mutated = true
+            }
+        }
+        if reconcileCarriedOverTasksWithPriorRecords(at: date) {
+            mutated = true
+        }
+        if clearCrossDayStaleTimerIfNeeded(at: date) {
+            mutated = true
+        }
+        if mutated {
             save()
         }
+    }
+
+    /// Ensures tasks carried over onto `date` only display today's remaining /
+    /// completed branches rather than carrying yesterday's `completedPomodoros`
+    /// onto today's plan.
+    private func reconcileCarriedOverTasksWithPriorRecords(at date: Date) -> Bool {
+        let todayStart = calendar.startOfDay(for: date)
+        var changed = false
+        var archivedTasks: [TaskItem] = []
+
+        for index in tasks.indices {
+            let task = tasks[index]
+            guard calendar.isDate(task.plannedDate, inSameDayAs: date),
+                  task.completedPomodoros > 0 else { continue }
+
+            let taskCompletedRecords = records.filter { $0.taskID == task.id && $0.completed }
+            let priorRecords = taskCompletedRecords.filter { $0.endedAt < todayStart }
+            guard !priorRecords.isEmpty else { continue }
+
+            let todayDone = taskCompletedRecords.filter { calendar.isDate($0.endedAt, inSameDayAs: date) }.count
+            let priorDone = min(task.completedPomodoros, priorRecords.count)
+            guard priorDone > 0, task.completedPomodoros >= priorDone + todayDone else { continue }
+
+            let priorDay = priorRecords.map(\.endedAt).max() ?? task.createdAt
+            archivedTasks.append(TaskItem(
+                title: task.title,
+                estimatedPomodoros: priorDone,
+                completedPomodoros: priorDone,
+                isCompleted: true,
+                createdAt: task.createdAt,
+                completedAt: priorDay,
+                minutesPerBranch: task.minutesPerBranch,
+                plannedDate: priorDay,
+                scheduledMinutesOfDay: task.scheduledMinutesOfDay,
+                priority: task.priority
+            ))
+
+            let remainingTarget = max(max(1, todayDone), task.estimatedPomodoros - priorDone)
+            tasks[index].estimatedPomodoros = remainingTarget
+            tasks[index].completedPomodoros = todayDone
+            changed = true
+        }
+
+        if !archivedTasks.isEmpty {
+            tasks.append(contentsOf: archivedTasks)
+            let todayTotalDone = completedRecords(on: date)
+            if timer.phase != .focus && timer.cycleCount > todayTotalDone {
+                timer = TimerState(
+                    phase: .idle,
+                    cycleCount: todayTotalDone % max(1, settings.longBreakEvery),
+                    updatedAt: date
+                )
+            }
+        }
+        return changed
+    }
+
+    @discardableResult
+    private func clearCrossDayStaleTimerIfNeeded(at date: Date) -> Bool {
+        guard timer.phase != .focus, timer.endDate == nil else { return false }
+        let refDate = timer.updatedAt ?? records.map(\.endedAt).max()
+        let isFromPreviousDay: Bool
+        if let refDate {
+            isFromPreviousDay = !calendar.isDate(refDate, inSameDayAs: date)
+        } else {
+            isFromPreviousDay = (timer.phase != .idle || timer.cycleCount > 0)
+        }
+        guard isFromPreviousDay else { return false }
+        timer = TimerState(phase: .idle, cycleCount: 0, updatedAt: date)
+        return true
     }
 
     // MARK: Tick
@@ -233,7 +316,11 @@ public final class AppStore: ObservableObject {
         let previousDate = now
         now = date
         if !calendar.isDate(previousDate, inSameDayAs: date) {
+            let cleared = clearCrossDayStaleTimerIfNeeded(at: date)
             normalizeSelection()
+            if cleared {
+                save()
+            }
         }
         guard let end = timer.endDate, date >= end else { return }
 
@@ -248,7 +335,7 @@ public final class AppStore: ObservableObject {
                 currentDate: date
             )
         case .shortBreak, .longBreak:
-            completeBreak()
+            completeBreak(at: date)
         case .idle:
             timer.endDate = nil
         }
@@ -257,9 +344,15 @@ public final class AppStore: ObservableObject {
 
     // MARK: Timer actions
 
-    /// Starts a focus run. Returns false when another timer/break is active.
+    /// Starts a focus run. If a break was only suggested (`isWaitingForBreak`)
+    /// and never started, starting a task automatically skips that break.
     @discardableResult
     public func startFocus(taskID: UUID, at date: Date = Date()) -> Bool {
+        if timer.isWaitingForBreak {
+            let wasLong = timer.phase == .longBreak
+            let nextCycle = wasLong ? 0 : timer.cycleCount
+            timer = TimerState(phase: .idle, cycleCount: nextCycle, updatedAt: date)
+        }
         guard timer.phase == .idle else { return false }
         guard let task = tasks.first(where: { $0.id == taskID }), !task.isCompleted else { return false }
 
@@ -274,7 +367,8 @@ public final class AppStore: ObservableObject {
             endDate: date.addingTimeInterval(TimeInterval(total)),
             focusStartedAt: date,
             cycleCount: timer.cycleCount,
-            breakReady: false
+            breakReady: false,
+            updatedAt: date
         )
         selectedTaskID = task.id
         save()
@@ -363,7 +457,8 @@ public final class AppStore: ObservableObject {
             endDate: nil,
             focusStartedAt: nil,
             cycleCount: timer.cycleCount,
-            breakReady: true
+            breakReady: true,
+            updatedAt: date
         )
         save()
         eventHandler?(.focusCompleted(
@@ -491,7 +586,8 @@ public final class AppStore: ObservableObject {
             endDate: breakStart.map { $0.addingTimeInterval(TimeInterval(breakInfo.seconds)) },
             focusStartedAt: nil,
             cycleCount: cycle,
-            breakReady: !autoStartBreak
+            breakReady: !autoStartBreak,
+            updatedAt: currentDate
         )
         eventHandler?(.focusCompleted(
             taskTitle: snapshot.taskTitle ?? "专注",
@@ -502,10 +598,10 @@ public final class AppStore: ObservableObject {
         ))
     }
 
-    private func completeBreak() {
+    private func completeBreak(at date: Date = Date()) {
         let wasLong = timer.phase == .longBreak
         let cycle = wasLong ? 0 : timer.cycleCount
-        timer = TimerState(phase: .idle, cycleCount: cycle)
+        timer = TimerState(phase: .idle, cycleCount: cycle, updatedAt: date)
         normalizeSelection()
         eventHandler?(.breakCompleted(wasLong: wasLong))
     }
@@ -567,31 +663,85 @@ public final class AppStore: ObservableObject {
     }
 
     /// Moves a single past uncompleted task onto today's plan list.
+    /// If some branches were already completed on the previous day, those
+    /// completed branches stay archived on the previous day and only the
+    /// remaining unfinished branches carry over to today (`0 / remaining 枝`).
     public func carryOverTaskToToday(_ id: UUID, at date: Date = Date()) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         now = date
-        tasks[index].plannedDate = date
-        if selectedTaskID == nil || selectedTask == nil {
-            selectedTaskID = tasks[index].id
-        }
+        let carriedID = carryOverTaskAtIndex(index, to: date)
+        resetTimerToIdleForCarriedTaskIfNeeded(selecting: carriedID, at: date)
         normalizeSelection()
         save()
     }
 
-    /// Moves all uncompleted tasks from earlier days onto today's plan list.
+    /// Moves all uncompleted tasks from earlier days onto today's plan list,
+    /// splitting any previously completed branches so today starts at `0` done
+    /// with only the remaining branches to complete.
     public func carryOverAllOverdueToToday(at date: Date = Date()) {
         now = date
         let todayStart = calendar.startOfDay(for: date)
-        var changed = false
-        for index in tasks.indices {
-            if !tasks[index].isCompleted && calendar.startOfDay(for: tasks[index].plannedDate) < todayStart {
-                tasks[index].plannedDate = date
-                changed = true
+        let overdueIDs = tasks
+            .filter { !$0.isCompleted && calendar.startOfDay(for: $0.plannedDate) < todayStart }
+            .sorted { $0.plannedDate < $1.plannedDate }
+            .map(\.id)
+        guard !overdueIDs.isEmpty else { return }
+
+        var firstCarriedID: UUID?
+        for id in overdueIDs {
+            if let index = tasks.firstIndex(where: { $0.id == id }) {
+                let cid = carryOverTaskAtIndex(index, to: date)
+                if firstCarriedID == nil {
+                    firstCarriedID = cid
+                }
             }
         }
-        guard changed else { return }
+        resetTimerToIdleForCarriedTaskIfNeeded(selecting: firstCarriedID, at: date)
         normalizeSelection()
         save()
+    }
+
+    @discardableResult
+    private func carryOverTaskAtIndex(_ index: Int, to date: Date) -> UUID {
+        let existing = tasks[index]
+        let priorDone = max(0, existing.completedPomodoros)
+        if priorDone > 0 {
+            let archived = TaskItem(
+                title: existing.title,
+                estimatedPomodoros: priorDone,
+                completedPomodoros: priorDone,
+                isCompleted: true,
+                createdAt: existing.createdAt,
+                completedAt: existing.plannedDate,
+                minutesPerBranch: existing.minutesPerBranch,
+                plannedDate: existing.plannedDate,
+                scheduledMinutesOfDay: existing.scheduledMinutesOfDay,
+                priority: existing.priority
+            )
+            tasks.append(archived)
+
+            let remainingBranches = max(1, existing.estimatedPomodoros - priorDone)
+            tasks[index].plannedDate = date
+            tasks[index].estimatedPomodoros = remainingBranches
+            tasks[index].completedPomodoros = 0
+        } else {
+            tasks[index].plannedDate = date
+        }
+        return tasks[index].id
+    }
+
+    private func resetTimerToIdleForCarriedTaskIfNeeded(selecting taskID: UUID?, at date: Date) {
+        if timer.phase != .focus {
+            let todayDone = completedRecords(on: date)
+            timer = TimerState(
+                phase: .idle,
+                cycleCount: todayDone % max(1, settings.longBreakEvery),
+                updatedAt: date
+            )
+        }
+        if timer.phase == .idle, let taskID {
+            selectedTaskID = taskID
+        }
     }
 
     public func toggleTaskCompletion(_ id: UUID, at date: Date = Date()) {
@@ -618,6 +768,11 @@ public final class AppStore: ObservableObject {
 
     public func selectTask(_ id: UUID) {
         guard tasks.contains(where: { $0.id == id }) else { return }
+        if timer.isWaitingForBreak {
+            let wasLong = timer.phase == .longBreak
+            let nextCycle = wasLong ? 0 : timer.cycleCount
+            timer = TimerState(phase: .idle, cycleCount: nextCycle, updatedAt: now)
+        }
         selectedTaskID = id
         save()
     }
@@ -761,15 +916,15 @@ public final class AppStore: ObservableObject {
         tasks.reduce(0) { $0 + max(0, $1.completedPomodoros) }
     }
 
-    /// Completed branches on today's tasks / focus sessions.
+    /// Completed branches on today's focus sessions.
     public var todayCompletedBranches: Int {
         completedBranches(on: now)
     }
 
+    /// Branches actually completed on the specified calendar day (never mixing
+    /// in branches completed on earlier days from carried-over tasks).
     public func completedBranches(on date: Date) -> Int {
-        let fromRecords = completedRecords(on: date)
-        let fromDayTasks = tasks(on: date).reduce(0) { $0 + max(0, $1.completedPomodoros) }
-        return max(fromRecords, fromDayTasks)
+        completedRecords(on: date)
     }
 
     /// Number of fully completed focus records that ended on a given day. This

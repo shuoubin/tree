@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import ShuzhiCore
 
 // MARK: - True Typora-style Single-Column Live WYSIWYG Markdown Editor
@@ -7,9 +8,23 @@ import ShuzhiCore
 struct MarkdownNoteEditor: View {
     @Binding var text: String
     var isDisabled: Bool = false
+    @Binding var externalInsertion: MarkdownInsertionRequest?
+    var onSaveInlineImage: ((Data, String) -> String?)?
 
     @AppStorage("shuzhi.markdown.liveMode") private var isLiveMode = true
-    @State private var insertionRequest: MarkdownInsertionRequest?
+    @State private var internalInsertion: MarkdownInsertionRequest?
+
+    init(
+        text: Binding<String>,
+        isDisabled: Bool = false,
+        externalInsertion: Binding<MarkdownInsertionRequest?> = .constant(nil),
+        onSaveInlineImage: ((Data, String) -> String?)? = nil
+    ) {
+        self._text = text
+        self.isDisabled = isDisabled
+        self._externalInsertion = externalInsertion
+        self.onSaveInlineImage = onSaveInlineImage
+    }
 
     private var isSourceMode: Bool {
         get { !isLiveMode }
@@ -17,7 +32,7 @@ struct MarkdownNoteEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 4) {
             if !isDisabled {
                 formatToolbar
             }
@@ -26,165 +41,186 @@ struct MarkdownNoteEditor: View {
                 text: $text,
                 isSourceMode: isSourceMode,
                 isEditable: !isDisabled,
-                insertionRequest: $insertionRequest
+                insertionRequest: activeInsertionBinding,
+                onSaveInlineImage: onSaveInlineImage
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+            // Quiet keyboard shortcut ⌘/ to toggle Live Preview / Source mode (Typora convention)
+            Button("") {
+                isSourceMode.toggle()
+            }
+            .keyboardShortcut("/", modifiers: [.command])
+            .opacity(0)
+            .frame(width: 0, height: 0)
+        )
     }
 
-    // MARK: - Toolbar with clear 2-segment mode indicator (即时预览 | 源码)
+    private var activeInsertionBinding: Binding<MarkdownInsertionRequest?> {
+        Binding(
+            get: { externalInsertion ?? internalInsertion },
+            set: { newVal in
+                internalInsertion = newVal
+                externalInsertion = newVal
+            }
+        )
+    }
+
+    // MARK: - Whisper-quiet borderless formatting strip (no loud capsule buttons)
 
     private var formatToolbar: some View {
-        HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 2) {
-                    Menu {
-                        Button("一级标题  #") { requestInsert(.linePrefix("# ")) }
-                        Button("二级标题  ##") { requestInsert(.linePrefix("## ")) }
-                        Button("三级标题  ###") { requestInsert(.linePrefix("### ")) }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text("H")
-                                .font(.system(size: 11.5, weight: .bold, design: .rounded))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 7.5, weight: .bold))
-                        }
-                        .foregroundStyle(Palette.inkSecondary)
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 1) {
+                Menu {
+                    Button("一级标题  #") { requestInsert(.linePrefix("# ")) }
+                    Button("二级标题  ##") { requestInsert(.linePrefix("## ")) }
+                    Button("三级标题  ###") { requestInsert(.linePrefix("### ")) }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("H")
+                            .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7, weight: .bold))
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help("标题")
+                    .foregroundStyle(Palette.inkTertiary)
+                    .padding(.horizontal, 6)
+                    .frame(height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("标题")
 
-                    toolbarIconButton("bold", help: "加粗 (**文字**)") {
-                        requestInsert(.wrap(prefix: "**", suffix: "**", placeholder: "加粗文字"))
-                    }
-                    toolbarIconButton("italic", help: "斜体 (*文字*)") {
-                        requestInsert(.wrap(prefix: "*", suffix: "*", placeholder: "斜体文字"))
-                    }
-                    toolbarIconButton("strikethrough", help: "删除线 (~~文字~~)") {
-                        requestInsert(.wrap(prefix: "~~", suffix: "~~", placeholder: "删除文字"))
-                    }
-                    toolbarIconButton("highlighter", help: "高亮 (==文字==)") {
-                        requestInsert(.wrap(prefix: "==", suffix: "==", placeholder: "高亮文字"))
-                    }
-                    toolbarIconButton("chevron.left.forwardslash.chevron.right", help: "行内代码 (`code`)") {
-                        requestInsert(.wrap(prefix: "`", suffix: "`", placeholder: "code"))
-                    }
+                toolbarIconButton("bold", help: "加粗 (**文字**)") {
+                    requestInsert(.wrap(prefix: "**", suffix: "**", placeholder: "加粗文字"))
+                }
+                toolbarIconButton("italic", help: "斜体 (*文字*)") {
+                    requestInsert(.wrap(prefix: "*", suffix: "*", placeholder: "斜体文字"))
+                }
+                toolbarIconButton("strikethrough", help: "删除线 (~~文字~~)") {
+                    requestInsert(.wrap(prefix: "~~", suffix: "~~", placeholder: "删除文字"))
+                }
+                toolbarIconButton("highlighter", help: "高亮 (==文字==)") {
+                    requestInsert(.wrap(prefix: "==", suffix: "==", placeholder: "高亮文字"))
+                }
+                toolbarIconButton("chevron.left.forwardslash.chevron.right", help: "行内代码 (`code`)") {
+                    requestInsert(.wrap(prefix: "`", suffix: "`", placeholder: "code"))
+                }
 
-                    toolbarDivider
+                toolbarDivider
 
-                    toolbarIconButton("list.bullet", help: "无序列表 (- )") {
-                        requestInsert(.linePrefix("- "))
-                    }
-                    toolbarIconButton("list.number", help: "有序列表 (1. )") {
-                        requestInsert(.linePrefix("1. "))
-                    }
-                    toolbarIconButton("checkmark.square", help: "待办任务 (- [ ] )") {
-                        requestInsert(.linePrefix("- [ ] "))
-                    }
+                toolbarIconButton("list.bullet", help: "无序列表 (- )") {
+                    requestInsert(.linePrefix("- "))
+                }
+                toolbarIconButton("list.number", help: "有序列表 (1. )") {
+                    requestInsert(.linePrefix("1. "))
+                }
+                toolbarIconButton("checkmark.square", help: "待办任务 (- [ ] )") {
+                    requestInsert(.linePrefix("- [ ] "))
+                }
 
-                    toolbarDivider
+                toolbarDivider
 
-                    toolbarIconButton("text.quote", help: "引用 (> )") {
-                        requestInsert(.linePrefix("> "))
-                    }
-                    toolbarIconButton("curlybraces", help: "代码块 (```)") {
-                        requestInsert(.block("```swift\n\n```", cursorOffsetFromEnd: 4))
-                    }
-                    toolbarIconButton("minus", help: "分割线 (---)") {
-                        requestInsert(.block("---\n", cursorOffsetFromEnd: 0))
-                    }
-                    toolbarIconButton("link", help: "链接 ([文字](url))") {
-                        requestInsert(.wrap(prefix: "[", suffix: "](https://)", placeholder: "链接文字"))
-                    }
+                toolbarIconButton("text.quote", help: "引用 (> )") {
+                    requestInsert(.linePrefix("> "))
+                }
+                toolbarIconButton("curlybraces", help: "代码块 (```)") {
+                    requestInsert(.block("```swift\n\n```", cursorOffsetFromEnd: 4))
+                }
+                toolbarIconButton("photo", help: "在光标处插入图片（也支持直接 ⌘V 粘贴截图或拖拽图片）") {
+                    pickAndInsertInlineImages()
+                }
+                toolbarIconButton("link", help: "链接 ([文字](url))") {
+                    requestInsert(.wrap(prefix: "[", suffix: "](https://)", placeholder: "链接文字"))
+                }
+                toolbarIconButton("minus", help: "分割线 (---)") {
+                    requestInsert(.block("---\n", cursorOffsetFromEnd: 0))
                 }
             }
-
-            Spacer(minLength: 4)
-
-            // Explicit 2-segment mode pill so user always knows which mode is active
-            HStack(spacing: 2) {
-                modeSegmentButton(title: "即时预览", active: !isSourceMode) {
-                    isSourceMode = false
-                }
-                modeSegmentButton(title: "源码", active: isSourceMode) {
-                    isSourceMode = true
-                }
-            }
-            .padding(2)
-            .background(Capsule().fill(Palette.card))
-            .overlay(Capsule().stroke(Palette.line, lineWidth: 1))
-            .background(
-                // Hidden shortcut trigger for ⌘/
-                Button("") {
-                    isSourceMode.toggle()
-                }
-                .keyboardShortcut("/", modifiers: [.command])
-                .opacity(0)
-                .frame(width: 0, height: 0)
-            )
+            .padding(.horizontal, 4)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(Palette.cardSoft.opacity(0.72))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(Palette.line.opacity(0.7), lineWidth: 1)
-        )
-    }
-
-    private func modeSegmentButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.app(11, active ? .bold : .medium))
-                .foregroundStyle(active ? Palette.accentStrong : Palette.inkSecondary)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(
-                    Capsule().fill(active ? Palette.accentSoft : Color.clear)
-                )
-        }
-        .buttonStyle(.plain)
     }
 
     private var toolbarDivider: some View {
         Rectangle()
-            .fill(Palette.line)
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 2)
+            .fill(Palette.line.opacity(0.65))
+            .frame(width: 1, height: 12)
+            .padding(.horizontal, 4)
     }
 
     private func toolbarIconButton(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.inkSecondary)
-                .frame(width: 25, height: 24)
-                .contentShape(RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .help(help)
+        QuietFormatIconButton(icon: icon, help: help, action: action)
     }
 
     private func requestInsert(_ kind: MarkdownInsertionRequest.Kind) {
-        insertionRequest = MarkdownInsertionRequest(id: UUID(), kind: kind)
+        internalInsertion = MarkdownInsertionRequest(id: UUID(), kind: kind)
+    }
+
+    private func pickAndInsertInlineImages() {
+        guard let onSaveInlineImage else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .gif, .tiff]
+        panel.prompt = "插入图片"
+        guard panel.runModal() == .OK else { return }
+
+        var snippets: [(alt: String, path: String)] = []
+        for url in panel.urls {
+            if let data = try? Data(contentsOf: url),
+               let relPath = onSaveInlineImage(data, url.lastPathComponent) {
+                let alt = url.deletingPathExtension().lastPathComponent
+                snippets.append((alt: alt, path: relPath))
+            }
+        }
+        if !snippets.isEmpty {
+            requestInsert(.inlineImages(snippets))
+        }
+    }
+}
+
+private struct QuietFormatIconButton: View {
+    let icon: String
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(hovering ? Palette.ink : Palette.inkTertiary)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(hovering ? Palette.cardSoft : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
     }
 }
 
 // MARK: - Insertion command bridge
 
 struct MarkdownInsertionRequest: Equatable {
+    struct ImageItem: Equatable {
+        let alt: String
+        let path: String
+    }
+
     enum Kind: Equatable {
         case wrap(prefix: String, suffix: String, placeholder: String)
         case linePrefix(String)
         case block(String, cursorOffsetFromEnd: Int)
+        case inlineImages([ImageItem])
+
+        static func inlineImages(_ pairs: [(alt: String, path: String)]) -> Kind {
+            .inlineImages(pairs.map { ImageItem(alt: $0.alt, path: $0.path) })
+        }
     }
 
     let id: UUID
@@ -198,6 +234,7 @@ private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
     var isSourceMode: Bool
     var isEditable: Bool
     @Binding var insertionRequest: MarkdownInsertionRequest?
+    var onSaveInlineImage: ((Data, String) -> String?)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -220,7 +257,7 @@ private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 4
-        textView.textContainerInset = NSSize(width: 14, height: 10)
+        textView.textContainerInset = NSSize(width: 10, height: 10)
 
         textView.drawsBackground = false
         textView.isRichText = false
@@ -231,12 +268,14 @@ private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.insertionPointColor = NSColor(hex: 0x2F6B4B)
+        textView.registerForDraggedTypes([.fileURL, .png, .tiff])
 
         textView.delegate = context.coordinator
         textView.isSourceMode = isSourceMode
         textView.isEditable = isEditable
+        textView.onSaveInlineImage = onSaveInlineImage
         textView.string = text
-        textView.onCheckboxToggled = { [weak coordinator = context.coordinator] updated in
+        textView.onTextMutatedDirectly = { [weak coordinator = context.coordinator] updated in
             coordinator?.propagateTextChange(updated)
         }
         textView.restyler.restyle(textView: textView)
@@ -248,6 +287,7 @@ private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? TyporaNSTextView else { return }
+        textView.onSaveInlineImage = onSaveInlineImage
 
         var needsRestyle = false
         if textView.isEditable != isEditable {
@@ -351,10 +391,134 @@ private struct TyporaLiveTextViewRepresentable: NSViewRepresentable {
 private final class TyporaNSTextView: NSTextView {
     var isSourceMode: Bool = false
     let restyler = LiveMarkdownRestyler()
-    var onCheckboxToggled: ((String) -> Void)?
+    var onTextMutatedDirectly: ((String) -> Void)?
+    var onSaveInlineImage: ((Data, String) -> String?)?
+
+    private static let supportedImageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tiff", "bmp"
+    ]
 
     private var isDark: Bool {
         effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        var adjusted = newSize
+        if !isSourceMode, let bottom = maxRenderedImageBottomY() {
+            adjusted.height = max(adjusted.height, bottom + 22)
+        }
+        super.setFrameSize(adjusted)
+    }
+
+    private func maxRenderedImageBottomY() -> CGFloat? {
+        guard !restyler.renderedImages.isEmpty,
+              let lm = layoutManager else { return nil }
+        let origin = textContainerOrigin
+        var maxBottom: CGFloat?
+        for item in restyler.renderedImages {
+            if let rect = imageDrawRect(for: item, layoutManager: lm, origin: origin) {
+                maxBottom = max(maxBottom ?? 0, rect.maxY)
+            }
+        }
+        return maxBottom
+    }
+
+    fileprivate func imageDrawRect(
+        for item: LiveMarkdownRestyler.RenderedImageOverlay,
+        layoutManager lm: NSLayoutManager,
+        origin: NSPoint
+    ) -> NSRect? {
+        let len = (string as NSString).length
+        guard item.anchorCharIndex >= 0, item.anchorCharIndex < len else { return nil }
+        let glyphIndex = lm.glyphIndexForCharacter(at: item.anchorCharIndex)
+        let lineFrag = lm.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        let topOffset: CGFloat = item.isCollapsedStandaloneLine ? 4 : 23
+        let y = lineFrag.minY + origin.y + topOffset
+        return NSRect(
+            x: origin.x + 4,
+            y: y,
+            width: item.displaySize.width,
+            height: item.displaySize.height
+        )
+    }
+
+    // Intercept ⌘V when clipboard contains an image/screenshot or copied image file
+    override func paste(_ sender: Any?) {
+        if isEditable, let onSaveInlineImage {
+            let pb = NSPasteboard.general
+
+            // 1. Copied image file(s) from Finder
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                let imageURLs = urls.filter { Self.supportedImageExtensions.contains($0.pathExtension.lowercased()) }
+                if !imageURLs.isEmpty {
+                    var pairs: [(alt: String, path: String)] = []
+                    for url in imageURLs {
+                        if let data = try? Data(contentsOf: url),
+                           let rel = onSaveInlineImage(data, url.lastPathComponent) {
+                            pairs.append((alt: url.deletingPathExtension().lastPathComponent, path: rel))
+                        }
+                    }
+                    if !pairs.isEmpty {
+                        applyInsertion(.inlineImages(pairs))
+                        restyler.restyle(textView: self)
+                        needsDisplay = true
+                        onTextMutatedDirectly?(string)
+                        return
+                    }
+                }
+            }
+
+            // 2. Screenshot / raw image bitmap on pasteboard (when no plain text was copied)
+            let hasPlainString = (pb.string(forType: .string)?.isEmpty == false)
+            if !hasPlainString,
+               let img = NSImage(pasteboard: pb),
+               let pngData = Self.pngData(from: img),
+               let rel = onSaveInlineImage(pngData, "截图.png") {
+                applyInsertion(.inlineImages([(alt: "图片", path: rel)]))
+                restyler.restyle(textView: self)
+                needsDisplay = true
+                onTextMutatedDirectly?(string)
+                return
+            }
+        }
+        super.paste(sender)
+    }
+
+    // Support dragging image files directly onto a specific spot in the note text
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isEditable, let onSaveInlineImage {
+            let pb = sender.draggingPasteboard
+            if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
+                let imageURLs = urls.filter { Self.supportedImageExtensions.contains($0.pathExtension.lowercased()) }
+                if !imageURLs.isEmpty {
+                    let dropPoint = convert(sender.draggingLocation, from: nil)
+                    let dropCharIndex = characterIndexForInsertion(at: dropPoint)
+                    setSelectedRange(NSRange(location: dropCharIndex, length: 0))
+
+                    var pairs: [(alt: String, path: String)] = []
+                    for url in imageURLs {
+                        if let data = try? Data(contentsOf: url),
+                           let rel = onSaveInlineImage(data, url.lastPathComponent) {
+                            pairs.append((alt: url.deletingPathExtension().lastPathComponent, path: rel))
+                        }
+                    }
+                    if !pairs.isEmpty {
+                        applyInsertion(.inlineImages(pairs))
+                        restyler.restyle(textView: self)
+                        needsDisplay = true
+                        onTextMutatedDirectly?(string)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.performDragOperation(sender)
+    }
+
+    private static func pngData(from image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -523,27 +687,70 @@ private final class TyporaNSTextView: NSTextView {
                 }
             }
         }
+
+        // 5. Rendered inline images right inside the document flow (`![alt](path)`)
+        for imgItem in restyler.renderedImages {
+            guard let imgRect = imageDrawRect(for: imgItem, layoutManager: lm, origin: origin) else {
+                continue
+            }
+            if !imgRect.intersects(dirtyRect) { continue }
+
+            let cardPath = NSBezierPath(roundedRect: imgRect, xRadius: 10, yRadius: 10)
+            NSGraphicsContext.saveGraphicsState()
+            (isDark ? NSColor(hex: 0x1E2620) : NSColor(hex: 0xF4F5ED)).setFill()
+            cardPath.fill()
+            cardPath.addClip()
+            imgItem.image.draw(
+                in: imgRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.high]
+            )
+            NSGraphicsContext.restoreGraphicsState()
+
+            let strokeCol = isDark ? NSColor(hex: 0x35423A) : NSColor(hex: 0xDCDDD0)
+            strokeCol.setStroke()
+            cardPath.lineWidth = 1
+            cardPath.stroke()
+        }
     }
 
-    // Intercept clicks on rendered task checkboxes right in live preview!
+    // Intercept clicks on rendered task checkboxes or double-clicks on inline images!
     override func mouseDown(with event: NSEvent) {
-        if isEditable, !isSourceMode,
+        if !isSourceMode,
            let lm = layoutManager,
            let tc = textContainer {
             let point = convert(event.locationInWindow, from: nil)
             let origin = textContainerOrigin
 
-            for task in restyler.renderedTasks {
-                if let rect = glyphRect(at: task.markerLocation, layoutManager: lm, textContainer: tc, origin: origin) {
-                    let hitRect = NSRect(x: rect.minX - 4, y: rect.midY - 12, width: 26, height: 24)
-                    if hitRect.contains(point) {
-                        let replacement = task.isChecked ? "[ ]" : "[x]"
-                        if shouldChangeText(in: task.bracketRange, replacementString: replacement) {
-                            replaceCharacters(in: task.bracketRange, with: replacement)
-                            didChangeText()
-                            onCheckboxToggled?(string)
+            for imgItem in restyler.renderedImages {
+                if let imgRect = imageDrawRect(for: imgItem, layoutManager: lm, origin: origin),
+                   imgRect.contains(point) {
+                    if event.clickCount >= 2 {
+                        NSWorkspace.shared.open(imgItem.fileURL)
+                    } else if isEditable {
+                        window?.makeFirstResponder(self)
+                        setSelectedRange(NSRange(location: imgItem.lineEndLocation, length: 0))
+                    }
+                    return
+                }
+            }
+
+            if isEditable {
+                for task in restyler.renderedTasks {
+                    if let rect = glyphRect(at: task.markerLocation, layoutManager: lm, textContainer: tc, origin: origin) {
+                        let hitRect = NSRect(x: rect.minX - 4, y: rect.midY - 12, width: 26, height: 24)
+                        if hitRect.contains(point) {
+                            let replacement = task.isChecked ? "[ ]" : "[x]"
+                            if shouldChangeText(in: task.bracketRange, replacementString: replacement) {
+                                replaceCharacters(in: task.bracketRange, with: replacement)
+                                didChangeText()
+                                onTextMutatedDirectly?(string)
+                            }
+                            return
                         }
-                        return
                     }
                 }
             }
@@ -684,6 +891,28 @@ private final class TyporaNSTextView: NSTextView {
                 let newCursor = max(0, safeLoc + (full as NSString).length - cursorOffsetFromEnd)
                 setSelectedRange(NSRange(location: newCursor, length: 0))
             }
+
+        case .inlineImages(let items):
+            guard !items.isEmpty else { return }
+            let markdownLines = items.map { item -> String in
+                let cleanAlt = item.alt
+                    .replacingOccurrences(of: "[", with: "")
+                    .replacingOccurrences(of: "]", with: "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return "![\(cleanAlt.isEmpty ? "图片" : cleanAlt)](\(item.path))"
+            }.joined(separator: "\n")
+
+            let needsLeadingNewline = safeLoc > 0 && ns.substring(with: NSRange(location: safeLoc - 1, length: 1)) != "\n"
+            let afterLoc = NSMaxRange(safeSel)
+            let hasNewlineRightAfter = afterLoc < ns.length && ns.substring(with: NSRange(location: afterLoc, length: 1)) == "\n"
+            let full = (needsLeadingNewline ? "\n" : "") + markdownLines + (hasNewlineRightAfter ? "" : "\n")
+
+            if shouldChangeText(in: safeSel, replacementString: full) {
+                replaceCharacters(in: safeSel, with: full)
+                didChangeText()
+                let endPos = min((string as NSString).length, safeLoc + (full as NSString).length + (hasNewlineRightAfter ? 1 : 0))
+                setSelectedRange(NSRange(location: endPos, length: 0))
+            }
         }
     }
 }
@@ -706,6 +935,17 @@ private final class LiveMarkdownRestyler {
         let isChecked: Bool
     }
 
+    struct RenderedImageOverlay {
+        let anchorCharIndex: Int
+        let lineEndLocation: Int
+        let image: NSImage
+        let displaySize: NSSize
+        let fileURL: URL
+        let isCollapsedStandaloneLine: Bool
+    }
+
+    private static let imageCache = NSCache<NSString, NSImage>()
+
     private(set) var isApplying = false
     private(set) var codeBlockRanges: [CodeBlockSpan] = []
     private(set) var blockquoteRanges: [NSRange] = []
@@ -713,6 +953,7 @@ private final class LiveMarkdownRestyler {
     private(set) var hiddenRuleRanges: [NSRange] = []
     private(set) var renderedBullets: [BulletOverlay] = []
     private(set) var renderedTasks: [TaskOverlay] = []
+    private(set) var renderedImages: [RenderedImageOverlay] = []
 
     // Precompiled inline regexes
     private static let boldRegex = try! NSRegularExpression(pattern: #"\*\*(?=\S)(.+?)(?<=\S)\*\*|__(?=\S)(.+?)(?<=\S)__"#)
@@ -720,7 +961,8 @@ private final class LiveMarkdownRestyler {
     private static let strikeRegex = try! NSRegularExpression(pattern: #"~~(?=\S)(.+?)(?<=\S)~~"#)
     private static let highlightRegex = try! NSRegularExpression(pattern: #"==(?=\S)(.+?)(?<=\S)=="#)
     private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
-    private static let linkRegex = try! NSRegularExpression(pattern: #"\[([^\]]+)\]\(([^)\s]+)\)"#)
+    private static let imageRegex = try! NSRegularExpression(pattern: #"!\[([^\]]*)\]\(([^)\n]+)\)"#)
+    private static let linkRegex = try! NSRegularExpression(pattern: #"(?<!!)\[([^\]]+)\]\(([^)\s]+)\)"#)
     private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|(?<=[\s,，。；;！!？?]))#([\p{L}\p{N}_-]{1,24})"#)
 
     static func roundedFont(size: CGFloat, weight: NSFont.Weight, italic: Bool = false) -> NSFont {
@@ -743,6 +985,7 @@ private final class LiveMarkdownRestyler {
         hiddenRuleRanges.removeAll(keepingCapacity: true)
         renderedBullets.removeAll(keepingCapacity: true)
         renderedTasks.removeAll(keepingCapacity: true)
+        renderedImages.removeAll(keepingCapacity: true)
 
         let ns = storage.string as NSString
         let totalLen = ns.length
@@ -1120,7 +1363,22 @@ private final class LiveMarkdownRestyler {
                 continue
             }
 
-            // Normal paragraph line -> apply inline Markdown folding & styling
+            // Normal paragraph line -> check inline image (`![alt](path)`) + inline Markdown
+            if styleInlineImageIfPresent(
+                in: storage,
+                ns: ns,
+                lineRange: lineRange,
+                contentRange: contentRange,
+                trimmedLine: trimmed,
+                cursorOnThisLine: cursorOnThisLine,
+                textView: textView,
+                syntaxMutedColor: syntaxMutedColor,
+                collapsedFont: collapsedFont
+            ) {
+                index = NSMaxRange(lineRange)
+                continue
+            }
+
             styleInlineMarkdown(
                 in: storage,
                 ns: ns,
@@ -1148,6 +1406,92 @@ private final class LiveMarkdownRestyler {
         }
 
         storage.endEditing()
+    }
+
+    // MARK: - Inline Image Layout & Caching (`![alt](path)`)
+
+    private func styleInlineImageIfPresent(
+        in storage: NSTextStorage,
+        ns: NSString,
+        lineRange: NSRange,
+        contentRange: NSRange,
+        trimmedLine: String,
+        cursorOnThisLine: Bool,
+        textView: TyporaNSTextView,
+        syntaxMutedColor: NSColor,
+        collapsedFont: NSFont
+    ) -> Bool {
+        guard contentRange.length > 0 else { return false }
+        let matches = Self.imageRegex.matches(in: ns as String, range: contentRange)
+        guard let first = matches.first else { return false }
+
+        let fullMatchRange = first.range(at: 0)
+        let rawPath = ns.substring(with: first.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let resolved = Self.resolveLocalImage(rawPath) else { return false }
+
+        let availW = max(180, min(520, (textView.bounds.width > 100 ? textView.bounds.width : 460) - textView.textContainerInset.width * 2 - 16))
+        let natural = resolved.image.size
+        let natW = max(1, natural.width)
+        let natH = max(1, natural.height)
+        let scale = min(1.0, min(availW / natW, 260.0 / natH))
+        let displaySize = NSSize(
+            width: max(64, round(natW * scale)),
+            height: max(44, round(natH * scale))
+        )
+
+        let fullMatchString = ns.substring(with: fullMatchRange)
+        let isStandalone = (trimmedLine == fullMatchString)
+        let collapseEntireLine = isStandalone && !cursorOnThisLine
+
+        let imgPara = NSMutableParagraphStyle()
+        imgPara.lineSpacing = 4
+        imgPara.paragraphSpacing = displaySize.height + (collapseEntireLine ? 12 : 16)
+        storage.addAttribute(.paragraphStyle, value: imgPara, range: lineRange)
+
+        if cursorOnThisLine {
+            storage.addAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular),
+                .foregroundColor: syntaxMutedColor
+            ], range: fullMatchRange)
+        } else {
+            Self.collapseSyntax(in: storage, range: fullMatchRange, collapsedFont: collapsedFont)
+        }
+
+        renderedImages.append(RenderedImageOverlay(
+            anchorCharIndex: contentRange.location,
+            lineEndLocation: NSMaxRange(contentRange),
+            image: resolved.image,
+            displaySize: displaySize,
+            fileURL: resolved.url,
+            isCollapsedStandaloneLine: collapseEntireLine
+        ))
+        return isStandalone
+    }
+
+    private static func resolveLocalImage(_ rawPath: String) -> (url: URL, image: NSImage)? {
+        let clean = rawPath.removingPercentEncoding ?? rawPath
+        let url: URL
+        if clean.hasPrefix("file://"), let fileURL = URL(string: clean) {
+            url = fileURL
+        } else if clean.hasPrefix("/") {
+            url = URL(fileURLWithPath: clean)
+        } else if clean.hasPrefix("~") {
+            url = URL(fileURLWithPath: (clean as NSString).expandingTildeInPath)
+        } else {
+            url = LocalFileVault.resolveURL(relativePath: clean)
+        }
+
+        let cacheKey = url.path as NSString
+        if let cached = imageCache.object(forKey: cacheKey) {
+            return (url, cached)
+        }
+        guard FileManager.default.fileExists(atPath: url.path),
+              let loaded = NSImage(contentsOf: url),
+              loaded.size.width > 0, loaded.size.height > 0 else {
+            return nil
+        }
+        imageCache.setObject(loaded, forKey: cacheKey)
+        return (url, loaded)
     }
 
     // MARK: - Inline Span Styling & Delimiter Folding

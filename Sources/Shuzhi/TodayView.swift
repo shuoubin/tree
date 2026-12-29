@@ -893,7 +893,7 @@ private struct TaskRow: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                if store.timer.phase == .idle, !task.isCompleted {
+                if (store.timer.phase == .idle || store.timer.timerCanSwitchTask), !task.isCompleted {
                     withAnimation(.easeInOut(duration: 0.14)) {
                         store.selectTask(task.id)
                     }
@@ -982,7 +982,7 @@ private struct TaskRow: View {
         Button {
             if isActive {
                 store.togglePause()
-            } else if store.timer.phase == .idle {
+            } else if store.timer.phase == .idle || store.timer.timerCanSwitchTask {
                 _ = store.startFocus(taskID: task.id)
             }
         } label: {
@@ -1001,7 +1001,7 @@ private struct TaskRow: View {
     }
 
     private var canPlay: Bool {
-        isActive || store.timer.phase == .idle
+        isActive || store.timer.phase == .idle || store.timer.timerCanSwitchTask
     }
 
     private var playIcon: String {

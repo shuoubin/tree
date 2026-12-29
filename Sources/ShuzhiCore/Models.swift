@@ -32,6 +32,8 @@ public struct TimerState: Codable, Equatable, Sendable {
     public var cycleCount: Int
     /// A break that has been suggested after focus, but not started yet.
     public var breakReady: Bool
+    /// Timestamp when this timer state was last set, used to clear stale cross-day breaks.
+    public var updatedAt: Date?
 
     public init(
         phase: TimerPhase = .idle,
@@ -42,7 +44,8 @@ public struct TimerState: Codable, Equatable, Sendable {
         endDate: Date? = nil,
         focusStartedAt: Date? = nil,
         cycleCount: Int = 0,
-        breakReady: Bool = false
+        breakReady: Bool = false,
+        updatedAt: Date? = nil
     ) {
         self.phase = phase
         self.taskID = taskID
@@ -53,11 +56,13 @@ public struct TimerState: Codable, Equatable, Sendable {
         self.focusStartedAt = focusStartedAt
         self.cycleCount = cycleCount
         self.breakReady = breakReady
+        self.updatedAt = updatedAt
     }
 
     public var isRunning: Bool { endDate != nil }
     public var isPaused: Bool { phase != .idle && endDate == nil && !breakReady }
     public var isWaitingForBreak: Bool { phase.isBreak && breakReady }
+    public var timerCanSwitchTask: Bool { isWaitingForBreak && endDate == nil }
 
     /// Seconds left at a given instant. Uses the absolute end date while running.
     public func remaining(at date: Date) -> Int {
