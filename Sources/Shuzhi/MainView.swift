@@ -19,12 +19,22 @@ struct MainView: View {
                         NotesView()
                     case .stats:
                         StatsView()
+                    case .knowledge:
+                        KnowledgeView()
+                    case .news:
+                        NewsView()
+                    case .agents:
+                        AgentsView()
                     case .settings:
                         SettingsView()
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Palette.paper)
+
+                if commands.companionSidebarOpen {
+                    AICompanionSidebar()
+                }
             }
             .ignoresSafeArea()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -92,35 +102,37 @@ private struct SidebarView: View {
                 .font(.app(11.5, .medium))
                 .foregroundStyle(Palette.inkSecondary)
                 .padding(.horizontal, 21)
-                .padding(.top, 12)
-                .padding(.bottom, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 14)
 
-            VStack(spacing: 6) {
-                ForEach(MainSection.allCases) { section in
-                    SidebarNavButton(
-                        section: section,
-                        isSelected: commands.section == section
-                    ) {
-                        withAnimation(.easeInOut(duration: 0.16)) {
-                            commands.section = section
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 4) {
+                    ForEach(MainSection.allCases) { section in
+                        SidebarNavButton(
+                            section: section,
+                            isSelected: commands.section == section
+                        ) {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                commands.section = section
+                            }
                         }
                     }
                 }
+                .padding(.horizontal, 14)
             }
-            .padding(.horizontal, 14)
 
-            Spacer(minLength: 10)
+            Spacer(minLength: 8)
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 streakCard
                 menubarHint
-                Text("树枝 v0.0.1 · 仅保存在本机")
+                Text("树枝 v0.1.0 · 仅保存在本机")
                     .font(.app(10.5, .regular))
                     .foregroundStyle(Palette.inkTertiary)
                     .padding(.horizontal, 8)
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, 16)
+            .padding(.bottom, 14)
         }
         .frame(width: 196)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -222,7 +234,7 @@ private struct SidebarNavButton: View {
             }
             .foregroundStyle(isSelected ? Palette.accentStrong : Palette.inkSecondary)
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .frame(height: 36)
             .background(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .fill(isSelected ? Palette.accentSoft : (hovering ? Palette.cardSoft.opacity(0.9) : Color.clear))

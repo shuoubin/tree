@@ -8,11 +8,23 @@ import Combine
 /// `shuzhi_test` database.
 @MainActor
 public final class AppStore: ObservableObject {
-    @Published public private(set) var tasks: [TaskItem] = []
-    @Published public private(set) var records: [FocusRecord] = []
-    @Published public private(set) var notes: [NoteItem] = []
-    @Published public private(set) var noteFolders: [NoteFolder] = []
-    @Published public private(set) var settings: AppSettings = AppSettings()
+    @Published public internal(set) var tasks: [TaskItem] = []
+    @Published public internal(set) var records: [FocusRecord] = []
+    @Published public internal(set) var notes: [NoteItem] = []
+    @Published public internal(set) var noteFolders: [NoteFolder] = []
+    @Published public internal(set) var dailyMetrics: [DailyMetricEntry] = []
+    @Published public internal(set) var knowledgeSpaces: [KnowledgeSpace] = []
+    @Published public internal(set) var knowledgeDocuments: [KnowledgeDocument] = []
+    @Published public internal(set) var feedTopics: [FeedTopic] = []
+    @Published public internal(set) var newsArticles: [NewsArticleItem] = []
+    @Published public internal(set) var githubTrending: [GitHubTrendingRepo] = []
+    @Published public internal(set) var agentSkills: [AgentSkillItem] = []
+    @Published public internal(set) var skillCandidates: [SkillCandidateItem] = []
+    @Published public internal(set) var companionMessages: [CompanionChatMessage] = []
+    @Published public internal(set) var auditLogs: [AgentAuditLogEntry] = []
+    @Published public internal(set) var isRefreshingFeed = false
+    @Published public internal(set) var isCompanionThinking = false
+    @Published public internal(set) var settings: AppSettings = AppSettings()
     @Published public private(set) var timer: TimerState = TimerState()
     @Published public private(set) var selectedTaskID: UUID?
     /// Refreshed by the ticker; views read this to recompute countdowns.
@@ -29,7 +41,7 @@ public final class AppStore: ObservableObject {
     private let storage: any StateStorage
     private var storageReady = false
     private var ticker: Timer?
-    private let calendar = Calendar.autoupdatingCurrent
+    internal let calendar = Calendar.autoupdatingCurrent
 
     // MARK: Init / persistence
 
@@ -57,10 +69,22 @@ public final class AppStore: ObservableObject {
         records = loaded?.records ?? []
         notes = loaded?.notes ?? []
         noteFolders = loaded?.noteFolders ?? []
+        dailyMetrics = loaded?.dailyMetrics ?? []
+        knowledgeSpaces = loaded?.knowledgeSpaces ?? []
+        knowledgeDocuments = loaded?.knowledgeDocuments ?? []
+        feedTopics = loaded?.feedTopics ?? []
+        newsArticles = loaded?.newsArticles ?? []
+        githubTrending = loaded?.githubTrending ?? []
+        agentSkills = loaded?.agentSkills ?? []
+        skillCandidates = loaded?.skillCandidates ?? []
+        companionMessages = loaded?.companionMessages ?? []
+        auditLogs = loaded?.auditLogs ?? []
         settings = loaded?.settings ?? AppSettings()
         timer = loaded?.timer ?? TimerState()
         selectedTaskID = loaded?.selectedTaskID
         now = launchDate
+
+        bootstrapLifeOSDefaultsIfNeeded(at: launchDate)
 
         sanitizeSettings()
         if storageReady {
@@ -118,9 +142,20 @@ public final class AppStore: ObservableObject {
             records = loaded?.records ?? []
             notes = loaded?.notes ?? []
             noteFolders = loaded?.noteFolders ?? []
+            dailyMetrics = loaded?.dailyMetrics ?? []
+            knowledgeSpaces = loaded?.knowledgeSpaces ?? []
+            knowledgeDocuments = loaded?.knowledgeDocuments ?? []
+            feedTopics = loaded?.feedTopics ?? []
+            newsArticles = loaded?.newsArticles ?? []
+            githubTrending = loaded?.githubTrending ?? []
+            agentSkills = loaded?.agentSkills ?? []
+            skillCandidates = loaded?.skillCandidates ?? []
+            companionMessages = loaded?.companionMessages ?? []
+            auditLogs = loaded?.auditLogs ?? []
             settings = loaded?.settings ?? AppSettings()
             timer = loaded?.timer ?? TimerState()
             selectedTaskID = loaded?.selectedTaskID
+            bootstrapLifeOSDefaultsIfNeeded(at: current)
             sanitizeSettings()
             reconcileAfterLaunch(at: current)
             normalizeSelection()
@@ -139,7 +174,17 @@ public final class AppStore: ObservableObject {
             timer: timer,
             selectedTaskID: selectedTaskID,
             notes: notes,
-            noteFolders: noteFolders
+            noteFolders: noteFolders,
+            dailyMetrics: dailyMetrics,
+            knowledgeSpaces: knowledgeSpaces,
+            knowledgeDocuments: knowledgeDocuments,
+            feedTopics: feedTopics,
+            newsArticles: newsArticles,
+            githubTrending: githubTrending,
+            agentSkills: agentSkills,
+            skillCandidates: skillCandidates,
+            companionMessages: companionMessages,
+            auditLogs: auditLogs
         )
         do {
             try storage.save(state)
@@ -482,7 +527,8 @@ public final class AppStore: ObservableObject {
         estimatedPomodoros: Int = 1,
         minutesPerBranch: Int? = nil,
         plannedDate: Date? = nil,
-        scheduledMinutesOfDay: Int? = nil
+        scheduledMinutesOfDay: Int? = nil,
+        priority: TaskPriority = .medium
     ) -> TaskItem? {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return nil }
@@ -495,7 +541,8 @@ public final class AppStore: ObservableObject {
             createdAt: now,
             minutesPerBranch: minutes,
             plannedDate: targetDate,
-            scheduledMinutesOfDay: scheduledMinutesOfDay
+            scheduledMinutesOfDay: scheduledMinutesOfDay,
+            priority: priority
         )
         tasks.append(task)
         if calendar.isDate(targetDate, inSameDayAs: now),

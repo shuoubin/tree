@@ -650,4 +650,239 @@ struct AppStoreTests {
         #expect(store.settings.longBreakMinutes == 5)
         #expect(store.settings.longBreakEvery == 8)
     }
+
+    // MARK: - LifeOS Integration & Multi-Model Factory Tests
+
+    private struct RecordingMockLLMClient: LLMClient {
+        let providerKind: LLMProviderKind
+        let modelIdentifier: String
+        var endpointURL: URL? { nil }
+        let onPrompt: @Sendable (String) -> Void
+
+        func complete(_ request: LLMCompletionRequest) async throws -> LLMCompletionResponse {
+            let sys = request.messages.first(where: { $0.role == .system })?.content ?? ""
+            onPrompt(sys)
+            return LLMCompletionResponse(
+                content: "模拟模型回复完成",
+                provider: providerKind,
+                model: modelIdentifier
+            )
+        }
+    }
+
+    @Test func llmClientFactoryRoutesDeepSeekQwenDoubaoOllamaAndOffline() async throws {
+        let dsClient = LLMClientFactory.makeClient(
+            profile: AIProviderProfile(provider: .deepseek, model: "deepseek-chat"),
+            apiKeyOverride: nil
+        )
+        #expect(dsClient.providerKind == .deepseek)
+        #expect(dsClient.endpointURL?.absoluteString == "https://api.deepseek.com/v1/chat/completions")
+
+        let qwenClient = LLMClientFactory.makeClient(
+            profile: AIProviderProfile(provider: .qwen, model: "qwen-max"),
+            apiKeyOverride: "sk-test-qwen"
+        )
+        #expect(qwenClient.providerKind == .qwen)
+        #expect(qwenClient.modelIdentifier == "qwen-max")
+        #expect(qwenClient.endpointURL?.absoluteString == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+
+        let doubaoClient = LLMClientFactory.makeClient(
+            profile: AIProviderProfile(provider: .doubao, model: "ep-20261229-arktest"),
+            apiKeyOverride: "ark-test-key"
+        )
+        #expect(doubaoClient.providerKind == .doubao)
+        #expect(doubaoClient.modelIdentifier == "ep-20261229-arktest")
+        #expect(doubaoClient.endpointURL?.absoluteString == "https://ark.cn-beijing.volces.com/api/v3/chat/completions")
+
+        let ollamaClient = LLMClientFactory.makeClient(
+            profile: AIProviderProfile(provider: .ollama, model: "qwen2.5:7b")
+        )
+        #expect(ollamaClient.providerKind == .ollama)
+        #expect(ollamaClient.endpointURL?.absoluteString == "http://127.0.0.1:11434/v1/chat/completions")
+
+        // Verify unauthenticated cloud adapter rejects missing key deterministically
+        let noKeyAdapter = OpenAICompatibleLLMClient(
+            providerKind: .deepseek,
+            baseURL: LLMProviderKind.deepseek.defaultBaseURL,
+            modelIdentifier: "deepseek-chat",
+            apiKey: nil,
+            requiresAuth: true
+        )
+        await #expect(throws: LLMClientError.missingAPIKey(.deepseek)) {
+            _ = try await noKeyAdapter.complete(LLMCompletionRequest(
+                messages: [LLMMessage(role: .user, content: "你好")]
+            ))
+        }
+
+        // Offline local client succeeds with zero API key or network
+        let localClient = LLMClientFactory.makeClient(profile: AIProviderProfile(provider: .offlineLocal))
+        let localResp = try await localClient.complete(LLMCompletionRequest(
+            messages: [
+                LLMMessage(role: .system, content: "- 今日专注：25 分钟"),
+                LLMMessage(role: .user, content: "总结今天")
+            ]
+        ))
+        #expect(localResp.provider == .offlineLocal)
+        #expect(localResp.content.contains("本地观察摘要"))
+    }
+
+    @Test func dailyMetricsAndExplainableInsightsEngine() {
+        let calendar = Calendar.current
+        let day0 = calendar.startOfDay(for: base).addingTimeInterval(10 * 3600)
+        let day1 = calendar.date(byAdding: .day, value: 1, to: day0)!
+        let (store, dir) = makeStore(launchDate: day1)
+        defer { cleanup(dir) }
+
+        // Empty window must honestly report insufficient == true
+        #expect(store.moodInsight(days: 7).insufficient == true)
+        #expect(store.taskCompletionInsight(days: 7).insufficient == true)
+
+        // Score toggle behavior: tap 4 sets 4, tap 4 again clears to nil
+        store.setDailyMetricScore(.mood, score: 4, on: day0, at: day0)
+        #expect(store.dailyMetric(on: day0).mood == 4)
+        store.setDailyMetricScore(.mood, score: 4, on: day0, at: day0)
+        #expect(store.dailyMetric(on: day0).mood == nil)
+
+        // Populate 2 days of mood, energy, tasks, and notes
+        store.setDailyMetricScore(.mood, score: 3, on: day0, at: day0)
+        store.setDailyMetricScore(.mood, score: 5, on: day1, at: day1)
+        store.setDailyMetricScore(.energy, score: 4, on: day1, at: day1)
+
+        let t1 = store.addTask(title: "高优核心开发", plannedDate: day1, priority: .high)!
+        _ = store.addTask(title: "次要整理", plannedDate: day1, priority: .low)
+        store.toggleTaskCompletion(t1.id, at: day1)
+
+        _ = store.createNote(title: "今日复盘", body: "完成了核心接口设计", kind: .diary, entryDate: day1, at: day1)
+
+        let moodCard = store.moodInsight(days: 7)
+        #expect(moodCard.insufficient == false)
+        #expect(moodCard.sampleCount == 2)
+        #expect(moodCard.conclusion.contains("4.0"))
+
+        let completionCard = store.taskCompletionInsight(days: 7)
+        #expect(completionCard.insufficient == false)
+        #expect(completionCard.conclusion.contains("50%"))
+
+        let streakCard = store.journalStreakInsight(days: 7)
+        #expect(streakCard.insufficient == false)
+        #expect(streakCard.sampleCount == 1)
+    }
+
+    @Test func knowledgeRAGChunkingPermissionFilteringAttachmentsAndSkillManifest() throws {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+
+        // 1. Note image attachment stored locally under temporary vault root
+        let note = store.createNote(title: "架构草图", body: "记录设计", kind: .idea, entryDate: base, at: base)
+        let fakePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let att = try store.attachImageToNote(note.id, imageData: fakePNG, filename: "diagram.png", rootDirectory: dir, at: base)
+        #expect(att != nil)
+        let savedPath = LocalFileVault.resolveURL(relativePath: att!.relativePath, rootDirectory: dir)
+        #expect(FileManager.default.fileExists(atPath: savedPath.path))
+
+        store.removeNoteAttachment(note.id, attachmentID: att!.id, rootDirectory: dir, at: base)
+        #expect(!FileManager.default.fileExists(atPath: savedPath.path))
+        #expect(store.notes.first(where: { $0.id == note.id })?.attachments.isEmpty == true)
+
+        // 2. Heading-aware Markdown RAG chunking & space permission filtering
+        let space = store.createKnowledgeSpace(name: "Rust 专栏", subtitle: "系统编程")!
+        let doc = store.addKnowledgeMarkdownSnippet(
+            title: "异步运行时笔记",
+            content: """
+            # Tokio 调度器
+            工作窃取队列保证了多线程任务负载均衡。
+
+            ## 零成本 Future
+            状态机在编译期展开，无需额外堆分配。
+            """,
+            spaceID: space.id
+        )!
+        #expect(doc.chunks.count == 2)
+        #expect(doc.chunks[0].headingPath.contains("Tokio 调度器"))
+        #expect(doc.chunks[1].headingPath.contains("零成本 Future"))
+
+        // User global search hits the chunk
+        #expect(store.searchKnowledge(query: "工作窃取").first?.documentID == doc.id)
+
+        // Agent without access to `space` cannot retrieve chunks from it
+        #expect(store.searchKnowledge(query: "工作窃取", agentID: "study-planner").isEmpty)
+        store.toggleSpaceAgentAccess(spaceID: space.id, agentID: "study-planner")
+        #expect(store.searchKnowledge(query: "工作窃取", agentID: "study-planner").count == 1)
+
+        // 3. SKILL.md frontmatter parser compatibility with LifeOS skills
+        let skillMD = """
+        ---
+        name: custom-review
+        description: 自定义双周复盘技能
+        version: 1.2.0
+        permission: read
+        triggers:
+          - 双周复盘
+          - 阶段小结
+        ---
+
+        # 双周复盘助手
+        输出过去两周的关键产出。
+        """
+        let parsed = SkillManifestLoader.parseSkillMarkdown(skillMD)
+        #expect(parsed?.name == "custom-review")
+        #expect(parsed?.displayTitle == "双周复盘助手")
+        #expect(parsed?.permission == "read")
+        #expect(parsed?.triggers == ["双周复盘", "阶段小结"])
+    }
+
+    @Test func controlledCompanionSafetyGuardPrivacyGateAndProposalConfirmation() async {
+        let (store, dir) = makeStore()
+        defer { cleanup(dir) }
+
+        _ = store.addTask(title: "重构数据库索引", estimatedPomodoros: 2, plannedDate: base)
+        _ = store.createNote(
+            title: "私密日记标题",
+            body: "这是一段绝密个人心事内容9981",
+            kind: .diary,
+            entryDate: base,
+            at: base
+        )
+
+        // 1. High-risk psychological input is deterministically intercepted locally
+        final class FlagBox: @unchecked Sendable { var called = false }
+        let crisisBox = FlagBox()
+        let crisisSpy = RecordingMockLLMClient(providerKind: .deepseek, modelIdentifier: "mock") { _ in
+            crisisBox.called = true
+        }
+        await store.sendCompanionQuery("最近压力太大感觉活不下去", customClient: crisisSpy)
+        #expect(crisisBox.called == false)
+        #expect(store.companionMessages.last?.isSafetyNotice == true)
+        #expect(store.companionMessages.last?.text.contains("12356") == true)
+
+        // 2. Privacy Dual-Gate: allowNotesForAI defaults to false -> private diary NEVER enters prompt
+        #expect(store.settings.allowNotesForAI == false)
+        final class PromptBox: @unchecked Sendable { var value = "" }
+        let box = PromptBox()
+        let spyClient = RecordingMockLLMClient(providerKind: .qwen, modelIdentifier: "qwen-plus") { sys in
+            box.value = sys
+        }
+        await store.sendCompanionQuery("总结今天并安排明天计划", customClient: spyClient)
+        #expect(!box.value.contains("绝密个人心事内容9981"))
+        #expect(box.value.contains("重构数据库索引"))
+
+        // 3. Proposal requires explicit confirmation before mutating store.tasks
+        let initialTaskCount = store.tasks.count
+        let lastMsg = store.companionMessages.last!
+        #expect(lastMsg.proposal?.status == .pending)
+        #expect(store.tasks.count == initialTaskCount)
+
+        let adopted = store.adoptCompanionProposal(messageID: lastMsg.id, customTitle: "明早专注：重构数据库索引")
+        #expect(adopted != nil)
+        #expect(store.tasks.count == initialTaskCount + 1)
+        #expect(store.companionMessages.last?.proposal?.status == .adopted)
+
+        // 4. Enabling allowNotesForAI allows `journal-insight` (which has .notes scope) to read diary excerpt
+        var updated = store.settings
+        updated.allowNotesForAI = true
+        store.updateSettings(updated)
+        await store.sendCompanionQuery("总结今天", customClient: spyClient)
+        #expect(box.value.contains("绝密个人心事内容9981"))
+        #expect(!store.auditLogs.isEmpty)
+    }
 }

@@ -3,6 +3,7 @@ import ShuzhiCore
 
 struct TodayView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var commands: AppCommands
 
     var body: some View {
         GeometryReader { proxy in
@@ -19,8 +20,11 @@ struct TodayView: View {
                 HStack(alignment: .top, spacing: compactW ? 12 : 18) {
                     FocusCard(compact: compactH || focusWidth < 310)
                         .frame(width: focusWidth)
-                    VStack(spacing: compactH ? 10 : 14) {
+                    VStack(spacing: compactH ? 8 : 11) {
                         TasksCard()
+                        if !store.settings.enabledMetrics.isEmpty {
+                            DailyStateCard(compact: compactH)
+                        }
                         statsRow
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -36,7 +40,7 @@ struct TodayView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("今天")
                     .font(.app(30, .bold))
@@ -62,6 +66,25 @@ struct TodayView: View {
                 .background(Capsule().fill(Palette.accentSoft.opacity(0.85)))
                 .overlay(Capsule().stroke(Palette.accent.opacity(0.12), lineWidth: 1))
             }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    commands.companionSidebarOpen.toggle()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(commands.companionSidebarOpen ? "收起助手" : "陪伴助手")
+                        .font(.app(11.5, .semibold))
+                }
+                .foregroundStyle(commands.companionSidebarOpen ? Color.white : Palette.accentStrong)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(Capsule().fill(commands.companionSidebarOpen ? Palette.accent : Palette.accentSoft))
+            }
+            .buttonStyle(.plain)
+            .help("展开或收起右侧 LifeOS 陪伴 AI 助手")
         }
     }
 
@@ -838,6 +861,14 @@ private struct TaskRow: View {
                 }
 
                 HStack(spacing: 5) {
+                    if task.priority != .medium {
+                        Text(task.priority.label)
+                            .font(.app(9.5, .bold))
+                            .foregroundStyle(task.priority == .high ? Palette.amber : Palette.accentStrong)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(task.priority == .high ? Palette.amberSoft : Palette.accentSoft))
+                    }
                     if let scheduled = task.scheduledTimeLabel {
                         Text(scheduled)
                             .font(.number(10, .semibold))
@@ -1003,6 +1034,13 @@ private struct TaskRow: View {
                 durationDraft = "\(branchMinutes)"
                 showDuration = true
             }
+            Menu("优先级（当前：\(task.priority.label)）") {
+                ForEach([TaskPriority.high, .medium, .low]) { p in
+                    Button(p.label) {
+                        store.setTaskPriority(task.id, priority: p)
+                    }
+                }
+            }
             Divider()
             Button("删除任务", role: .destructive) {
                 store.deleteTask(task.id)
@@ -1028,5 +1066,74 @@ private struct TaskRow: View {
         } message: {
             Text("下一次开始专注时生效；正在进行的这一轮不会改变。")
         }
+    }
+}
+
+// MARK: - Daily State Check-in Card (1-5 Self-Rating, LifeOS DailyState)
+
+private struct DailyStateCard: View {
+    @EnvironmentObject private var store: AppStore
+    var compact: Bool = false
+
+    var body: some View {
+        let entry = store.dailyMetric(on: store.now)
+        let metrics = store.settings.enabledMetrics
+
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("今日状态")
+                    .font(.app(13.5, .bold))
+                    .foregroundStyle(Palette.ink)
+                Text(entry.hasAnyScore ? "已自动保存 · 用于洞察趋势" : "点选 1–5 分记录此刻状态")
+                    .font(.app(10.5, .regular))
+                    .foregroundStyle(Palette.inkSecondary)
+                Spacer()
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(metrics) { kind in
+                        let current = entry.score(for: kind)
+                        HStack(spacing: 6) {
+                            Image(systemName: kind.icon)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(Palette.accentStrong)
+                            Text(kind.label)
+                                .font(.app(11, .semibold))
+                                .foregroundStyle(Palette.ink)
+
+                            HStack(spacing: 3) {
+                                ForEach(1...5, id: \.self) { val in
+                                    let active = (current == val)
+                                    Button {
+                                        store.setDailyMetricScore(kind, score: val)
+                                    } label: {
+                                        Text("\(val)")
+                                            .font(.number(10.5, active ? .bold : .medium))
+                                            .foregroundStyle(active ? Color.white : Palette.inkSecondary)
+                                            .frame(width: 19, height: 19)
+                                            .background(
+                                                Circle().fill(active ? Palette.accent : Palette.card)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("\(kind.label) \(val) 分：\(DailyMetricKind.scoreDescription(val))")
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Palette.cardSoft.opacity(0.8))
+                        )
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, compact ? 9 : 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(radius: 20)
     }
 }

@@ -11,7 +11,7 @@ if [[ ! -d "$APP" ]]; then
   exit 1
 fi
 
-osascript -e 'tell application "树枝" to quit' >/dev/null 2>&1 || true
+pkill -x Shuzhi >/dev/null 2>&1 || true
 sleep 0.4
 rm -rf "$TARGET"
 ditto "$APP" "$TARGET"

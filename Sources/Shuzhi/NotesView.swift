@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 import ShuzhiCore
 
 // MARK: - Collection filter & display mode
@@ -1028,6 +1030,10 @@ private struct NoteEditorCard: View {
                         store.updateNoteTitle(note.id, title: newValue)
                     }
 
+                if !note.attachments.isEmpty {
+                    attachmentGalleryStrip
+                }
+
                 if !note.checklist.isEmpty {
                     ScrollView(.vertical) {
                         checklistSection
@@ -1112,6 +1118,23 @@ private struct NoteEditorCard: View {
                 .buttonStyle(.plain)
                 .help("彻底删除")
             } else {
+                Button {
+                    pickOrPasteImageAttachment()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("插图")
+                            .font(.app(11, .semibold))
+                    }
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(Capsule().fill(Palette.cardSoft))
+                }
+                .buttonStyle(.plain)
+                .help("从本机选择图片或粘贴剪贴板截图作为备忘附件")
+
                 Button {
                     _ = store.addNoteChecklistItem(note.id)
                 } label: {
@@ -1281,6 +1304,23 @@ private struct NoteEditorCard: View {
 
             if !note.isTrashed {
                 Button {
+                    pickOrPasteImageAttachment()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("插图")
+                            .font(.app(11, .semibold))
+                    }
+                    .foregroundStyle(Palette.inkSecondary)
+                    .padding(.horizontal, 8)
+                    .frame(height: 26)
+                    .background(Capsule().fill(Palette.cardSoft))
+                }
+                .buttonStyle(.plain)
+                .help("从本机选择图片或粘贴剪贴板截图作为备忘附件")
+
+                Button {
                     _ = store.addNoteChecklistItem(note.id)
                 } label: {
                     HStack(spacing: 5) {
@@ -1358,6 +1398,86 @@ private struct NoteEditorCard: View {
             bodyDraft += "\n\n" + block
         }
         store.updateNoteBody(note.id, body: bodyDraft)
+    }
+
+    private var attachmentGalleryStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(note.attachments) { att in
+                    let fileURL = LocalFileVault.resolveURL(relativePath: att.relativePath)
+                    ZStack(alignment: .topTrailing) {
+                        Button {
+                            NSWorkspace.shared.open(fileURL)
+                        } label: {
+                            Group {
+                                if let nsImage = NSImage(contentsOf: fileURL) {
+                                    Image(nsImage: nsImage)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    VStack(spacing: 3) {
+                                        Image(systemName: "photo")
+                                            .font(.system(size: 14))
+                                        Text(att.filename)
+                                            .font(.app(9, .regular))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(Palette.inkTertiary)
+                                }
+                            }
+                            .frame(width: 84, height: 62)
+                            .background(Palette.cardSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(Palette.line, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击预览原图：\(att.filename)")
+
+                        if !note.isTrashed {
+                            Button {
+                                store.removeNoteAttachment(note.id, attachmentID: att.id)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Color.white, Color.black.opacity(0.6))
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: 4, y: -4)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+    }
+
+    private func pickOrPasteImageAttachment() {
+        // If clipboard currently holds an image (e.g. screenshot), offer or pick file
+        let pb = NSPasteboard.general
+        if let img = NSImage(pasteboard: pb),
+           let tiff = img.tiffRepresentation,
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            _ = try? store.attachImageToNote(note.id, imageData: png, filename: "剪贴板截图.png")
+            return
+        }
+
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.png, .jpeg, .webP, .heic, .gif]
+        panel.prompt = "插入图片"
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                if let data = try? Data(contentsOf: url) {
+                    _ = try? store.attachImageToNote(note.id, imageData: data, filename: url.lastPathComponent)
+                }
+            }
+        }
     }
 }
 

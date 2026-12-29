@@ -87,6 +87,8 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
     /// Optional start time within `plannedDate` in minutes from midnight
     /// (`0..<1440`, e.g. `540` = `09:00`). Nil means unscheduled on that day.
     public var scheduledMinutesOfDay: Int?
+    /// Priority tag from LifeOS planning (`high`, `medium`, `low`, `suggested`).
+    public var priority: TaskPriority
 
     public init(
         id: UUID = UUID(),
@@ -98,7 +100,8 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         completedAt: Date? = nil,
         minutesPerBranch: Int? = nil,
         plannedDate: Date? = nil,
-        scheduledMinutesOfDay: Int? = nil
+        scheduledMinutesOfDay: Int? = nil,
+        priority: TaskPriority = .medium
     ) {
         self.id = id
         self.title = title
@@ -110,11 +113,12 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         self.minutesPerBranch = minutesPerBranch
         self.plannedDate = plannedDate ?? createdAt
         self.scheduledMinutesOfDay = scheduledMinutesOfDay.map { min(1439, max(0, $0)) }
+        self.priority = priority
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, estimatedPomodoros, completedPomodoros, isCompleted
-        case createdAt, completedAt, minutesPerBranch, plannedDate, scheduledMinutesOfDay
+        case createdAt, completedAt, minutesPerBranch, plannedDate, scheduledMinutesOfDay, priority
     }
 
     public init(from decoder: Decoder) throws {
@@ -134,6 +138,7 @@ public struct TaskItem: Identifiable, Codable, Equatable, Sendable {
         } else {
             scheduledMinutesOfDay = nil
         }
+        priority = try c.decodeIfPresent(TaskPriority.self, forKey: .priority) ?? .medium
     }
 
     public var remainingPomodoros: Int {
@@ -236,6 +241,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var showDockIcon: Bool
     public var showTopTabWhenMenuBarFull: Bool
 
+    // LifeOS integration settings
+    public var enabledMetrics: [DailyMetricKind]
+    public var activeLLMProvider: LLMProviderKind
+    public var llmProfiles: [String: AIProviderProfile]
+    /// Default false: private notes/diaries are never sent to AI unless explicitly allowed.
+    public var allowNotesForAI: Bool
+    public var allowWebFeedFetch: Bool
+
     public init() {
         focusMinutes = 25
         shortBreakMinutes = 5
@@ -251,6 +264,24 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
         showDockIcon = true
         showTopTabWhenMenuBarFull = true
+
+        enabledMetrics = DailyMetricKind.allCases
+        activeLLMProvider = .deepseek
+        var initialProfiles: [String: AIProviderProfile] = [:]
+        for kind in LLMProviderKind.allCases {
+            initialProfiles[kind.rawValue] = AIProviderProfile(provider: kind)
+        }
+        llmProfiles = initialProfiles
+        allowNotesForAI = false
+        allowWebFeedFetch = true
+    }
+
+    public func profile(for provider: LLMProviderKind) -> AIProviderProfile {
+        llmProfiles[provider.rawValue] ?? AIProviderProfile(provider: provider)
+    }
+
+    public mutating func setProfile(_ profile: AIProviderProfile) {
+        llmProfiles[profile.provider.rawValue] = profile
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -258,6 +289,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case autoStartBreak, soundEnabled, notificationEnabled
         case showTimerInMenuBar, showTaskInMenuBar, showTodayInMenuBar
         case showDockIcon, showTopTabWhenMenuBarFull
+        case enabledMetrics, activeLLMProvider, llmProfiles, allowNotesForAI, allowWebFeedFetch
     }
 
     /// Tolerant decoding keeps older local data files usable after an update.
@@ -276,6 +308,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         showTodayInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showTodayInMenuBar) ?? defaults.showTodayInMenuBar
         showDockIcon = try c.decodeIfPresent(Bool.self, forKey: .showDockIcon) ?? defaults.showDockIcon
         showTopTabWhenMenuBarFull = try c.decodeIfPresent(Bool.self, forKey: .showTopTabWhenMenuBarFull) ?? defaults.showTopTabWhenMenuBarFull
+        enabledMetrics = try c.decodeIfPresent([DailyMetricKind].self, forKey: .enabledMetrics) ?? defaults.enabledMetrics
+        activeLLMProvider = try c.decodeIfPresent(LLMProviderKind.self, forKey: .activeLLMProvider) ?? defaults.activeLLMProvider
+        if let savedProfiles = try c.decodeIfPresent([String: AIProviderProfile].self, forKey: .llmProfiles) {
+            var merged = defaults.llmProfiles
+            for (k, v) in savedProfiles { merged[k] = v }
+            llmProfiles = merged
+        } else {
+            llmProfiles = defaults.llmProfiles
+        }
+        allowNotesForAI = try c.decodeIfPresent(Bool.self, forKey: .allowNotesForAI) ?? defaults.allowNotesForAI
+        allowWebFeedFetch = try c.decodeIfPresent(Bool.self, forKey: .allowWebFeedFetch) ?? defaults.allowWebFeedFetch
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -292,6 +335,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try c.encode(showTodayInMenuBar, forKey: .showTodayInMenuBar)
         try c.encode(showDockIcon, forKey: .showDockIcon)
         try c.encode(showTopTabWhenMenuBarFull, forKey: .showTopTabWhenMenuBarFull)
+        try c.encode(enabledMetrics, forKey: .enabledMetrics)
+        try c.encode(activeLLMProvider, forKey: .activeLLMProvider)
+        try c.encode(llmProfiles, forKey: .llmProfiles)
+        try c.encode(allowNotesForAI, forKey: .allowNotesForAI)
+        try c.encode(allowWebFeedFetch, forKey: .allowWebFeedFetch)
     }
 }
 
@@ -405,6 +453,7 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
     public var mood: NoteMood?
     public var folderID: UUID?
     public var checklist: [NoteChecklistItem]
+    public var attachments: [NoteAttachment]
     public var isPinned: Bool
     public var isTrashed: Bool
     public var trashedAt: Date?
@@ -421,6 +470,7 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         mood: NoteMood? = nil,
         folderID: UUID? = nil,
         checklist: [NoteChecklistItem] = [],
+        attachments: [NoteAttachment] = [],
         isPinned: Bool = false,
         isTrashed: Bool = false,
         trashedAt: Date? = nil,
@@ -435,6 +485,7 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         self.mood = mood
         self.folderID = folderID
         self.checklist = checklist
+        self.attachments = attachments
         self.isPinned = isPinned
         self.isTrashed = isTrashed
         self.trashedAt = trashedAt
@@ -444,7 +495,7 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, body, kind, mood, folderID, checklist
+        case id, title, body, kind, mood, folderID, checklist, attachments
         case isPinned, isTrashed, trashedAt, entryDate, createdAt, updatedAt
     }
 
@@ -457,6 +508,7 @@ public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
         mood = try c.decodeIfPresent(NoteMood.self, forKey: .mood)
         folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
         checklist = try c.decodeIfPresent([NoteChecklistItem].self, forKey: .checklist) ?? []
+        attachments = try c.decodeIfPresent([NoteAttachment].self, forKey: .attachments) ?? []
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         isTrashed = try c.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
         trashedAt = try c.decodeIfPresent(Date.self, forKey: .trashedAt)
@@ -563,16 +615,36 @@ public struct PersistedState: Codable, Sendable {
     public var selectedTaskID: UUID?
     public var notes: [NoteItem]
     public var noteFolders: [NoteFolder]
+    public var dailyMetrics: [DailyMetricEntry]
+    public var knowledgeSpaces: [KnowledgeSpace]
+    public var knowledgeDocuments: [KnowledgeDocument]
+    public var feedTopics: [FeedTopic]
+    public var newsArticles: [NewsArticleItem]
+    public var githubTrending: [GitHubTrendingRepo]
+    public var agentSkills: [AgentSkillItem]
+    public var skillCandidates: [SkillCandidateItem]
+    public var companionMessages: [CompanionChatMessage]
+    public var auditLogs: [AgentAuditLogEntry]
 
     public init(
-        schemaVersion: Int = 1,
+        schemaVersion: Int = 2,
         tasks: [TaskItem],
         records: [FocusRecord],
         settings: AppSettings,
         timer: TimerState,
         selectedTaskID: UUID?,
         notes: [NoteItem] = [],
-        noteFolders: [NoteFolder] = []
+        noteFolders: [NoteFolder] = [],
+        dailyMetrics: [DailyMetricEntry] = [],
+        knowledgeSpaces: [KnowledgeSpace] = [],
+        knowledgeDocuments: [KnowledgeDocument] = [],
+        feedTopics: [FeedTopic] = [],
+        newsArticles: [NewsArticleItem] = [],
+        githubTrending: [GitHubTrendingRepo] = [],
+        agentSkills: [AgentSkillItem] = [],
+        skillCandidates: [SkillCandidateItem] = [],
+        companionMessages: [CompanionChatMessage] = [],
+        auditLogs: [AgentAuditLogEntry] = []
     ) {
         self.schemaVersion = schemaVersion
         self.tasks = tasks
@@ -582,10 +654,23 @@ public struct PersistedState: Codable, Sendable {
         self.selectedTaskID = selectedTaskID
         self.notes = notes
         self.noteFolders = noteFolders
+        self.dailyMetrics = dailyMetrics
+        self.knowledgeSpaces = knowledgeSpaces
+        self.knowledgeDocuments = knowledgeDocuments
+        self.feedTopics = feedTopics
+        self.newsArticles = newsArticles
+        self.githubTrending = githubTrending
+        self.agentSkills = agentSkills
+        self.skillCandidates = skillCandidates
+        self.companionMessages = companionMessages
+        self.auditLogs = auditLogs
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, tasks, records, settings, timer, selectedTaskID, notes, noteFolders
+        case dailyMetrics, knowledgeSpaces, knowledgeDocuments
+        case feedTopics, newsArticles, githubTrending
+        case agentSkills, skillCandidates, companionMessages, auditLogs
     }
 
     public init(from decoder: Decoder) throws {
@@ -598,6 +683,16 @@ public struct PersistedState: Codable, Sendable {
         selectedTaskID = try c.decodeIfPresent(UUID.self, forKey: .selectedTaskID)
         notes = try c.decodeIfPresent([NoteItem].self, forKey: .notes) ?? []
         noteFolders = try c.decodeIfPresent([NoteFolder].self, forKey: .noteFolders) ?? []
+        dailyMetrics = try c.decodeIfPresent([DailyMetricEntry].self, forKey: .dailyMetrics) ?? []
+        knowledgeSpaces = try c.decodeIfPresent([KnowledgeSpace].self, forKey: .knowledgeSpaces) ?? []
+        knowledgeDocuments = try c.decodeIfPresent([KnowledgeDocument].self, forKey: .knowledgeDocuments) ?? []
+        feedTopics = try c.decodeIfPresent([FeedTopic].self, forKey: .feedTopics) ?? []
+        newsArticles = try c.decodeIfPresent([NewsArticleItem].self, forKey: .newsArticles) ?? []
+        githubTrending = try c.decodeIfPresent([GitHubTrendingRepo].self, forKey: .githubTrending) ?? []
+        agentSkills = try c.decodeIfPresent([AgentSkillItem].self, forKey: .agentSkills) ?? []
+        skillCandidates = try c.decodeIfPresent([SkillCandidateItem].self, forKey: .skillCandidates) ?? []
+        companionMessages = try c.decodeIfPresent([CompanionChatMessage].self, forKey: .companionMessages) ?? []
+        auditLogs = try c.decodeIfPresent([AgentAuditLogEntry].self, forKey: .auditLogs) ?? []
     }
 }
 

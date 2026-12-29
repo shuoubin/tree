@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 APP_NAME="树枝"
-VERSION="0.0.1"
+VERSION="0.1.0"
 DIST="$ROOT/dist"
 APP="$DIST/$APP_NAME.app"
 STAGE="$DIST/dmg-stage"
