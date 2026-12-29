@@ -399,13 +399,18 @@ struct StatTile: View {
                 Text(title)
                     .font(.app(11.5, .medium))
                     .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(value)
                         .font(.number(21, .semibold))
                         .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     Text(unit)
                         .font(.app(11, .medium))
                         .foregroundStyle(Palette.inkSecondary)
+                        .lineLimit(1)
                 }
             }
             Spacer(minLength: 0)

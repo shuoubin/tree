@@ -5,24 +5,34 @@ struct TodayView: View {
     @EnvironmentObject private var store: AppStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            header
-            HStack(alignment: .top, spacing: 18) {
-                FocusCard()
-                    .frame(width: 382)
-                VStack(spacing: 14) {
-                    TasksCard()
-                    statsRow
+        GeometryReader { proxy in
+            let compactW = proxy.size.width < 720
+            let compactH = proxy.size.height < 610
+            let hPad: CGFloat = compactW ? 18 : 28
+            let topPad: CGFloat = compactH ? 28 : 36
+            let bottomPad: CGFloat = compactH ? 14 : 22
+            let contentW = max(500, proxy.size.width - hPad * 2)
+            let focusWidth = min(382, max(254, floor((contentW - (compactW ? 12 : 18)) * 0.43)))
+
+            VStack(alignment: .leading, spacing: compactH ? 12 : 16) {
+                header
+                HStack(alignment: .top, spacing: compactW ? 12 : 18) {
+                    FocusCard(compact: compactH || focusWidth < 310)
+                        .frame(width: focusWidth)
+                    VStack(spacing: compactH ? 10 : 14) {
+                        TasksCard()
+                        statsRow
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity)
+            .padding(.top, topPad)
+            .padding(.leading, hPad)
+            .padding(.trailing, max(16, hPad - 2))
+            .padding(.bottom, bottomPad)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .padding(.top, 36)
-        .padding(.leading, 28)
-        .padding(.trailing, 26)
-        .padding(.bottom, 22)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var header: some View {
@@ -89,6 +99,7 @@ struct TodayView: View {
 
 private struct FocusCard: View {
     @EnvironmentObject private var store: AppStore
+    var compact: Bool = false
 
     @State private var showCustomMinutes = false
     @State private var minutesDraft = ""
@@ -96,38 +107,44 @@ private struct FocusCard: View {
     private let heroDark = Color(hex: 0x173A2A)
 
     var body: some View {
+        let ringSize: CGFloat = compact ? 156 : 214
+        let clockSize: CGFloat = compact ? 38 : 52
+
         VStack(alignment: .leading, spacing: 0) {
             header
-            Spacer(minLength: 12)
+            Spacer(minLength: compact ? 6 : 12)
 
             TimerRing(
                 progress: store.elapsedFraction,
-                size: 214,
-                lineWidth: 12,
+                size: ringSize,
+                lineWidth: compact ? 10 : 12,
                 trackColor: Palette.heroTrack
             ) {
-                VStack(spacing: 3) {
+                VStack(spacing: compact ? 2 : 3) {
                     Text(ringTopLabel)
-                        .font(.app(10.5, .semibold))
-                        .tracking(1.8)
+                        .font(.app(compact ? 9.5 : 10.5, .semibold))
+                        .tracking(1.6)
                         .foregroundStyle(Palette.heroMuted.opacity(0.75))
                     Text(formatClock(store.displaySeconds))
-                        .font(.number(52, .semibold))
+                        .font(.number(clockSize, .semibold))
                         .foregroundStyle(Palette.heroText)
+                        .minimumScaleFactor(0.75)
+                        .lineLimit(1)
                     Text(ringBottomLabel)
-                        .font(.app(11, .medium))
+                        .font(.app(compact ? 10 : 11, .medium))
                         .foregroundStyle(Palette.heroMuted.opacity(0.72))
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity)
 
-            Spacer(minLength: 10)
+            Spacer(minLength: compact ? 6 : 10)
 
             taskBlock
 
             GrowthBranchView(
                 progress: store.elapsedFraction,
-                height: 70,
+                height: compact ? 44 : 70,
                 stemColor: Palette.heroLeaf,
                 leafColor: Palette.heroLeaf,
                 goldColor: Palette.heroGold,
@@ -136,15 +153,15 @@ private struct FocusCard: View {
             .padding(.horizontal, 4)
             .padding(.top, 2)
 
-            Spacer(minLength: 10)
+            Spacer(minLength: compact ? 6 : 10)
 
             controls
             caption
-                .padding(.top, 8)
+                .padding(.top, compact ? 5 : 8)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 22)
-        .padding(.bottom, 18)
+        .padding(.horizontal, compact ? 18 : 24)
+        .padding(.top, compact ? 16 : 22)
+        .padding(.bottom, compact ? 14 : 18)
         .frame(maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 28, style: .continuous)
@@ -306,7 +323,7 @@ private struct FocusCard: View {
                     .lineLimit(1)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .center)
+        .frame(maxWidth: .infinity, minHeight: compact ? 42 : 58, alignment: .center)
     }
 
     private var taskCaption: String {

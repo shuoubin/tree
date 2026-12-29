@@ -23,7 +23,7 @@ struct MainView: View {
                 .background(Palette.paper)
             }
             .ignoresSafeArea()
-            .frame(minWidth: 1020, minHeight: 680)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Palette.paper)
 
             if let error = store.storageError {
@@ -64,15 +64,15 @@ private struct SidebarView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brand
-                .padding(.top, 54)
-                .padding(.horizontal, 22)
+                .padding(.top, 44)
+                .padding(.horizontal, 20)
 
             Text("把今天，长成你想要的样子。")
                 .font(.app(11.5, .medium))
                 .foregroundStyle(Palette.inkSecondary)
-                .padding(.horizontal, 23)
-                .padding(.top, 14)
-                .padding(.bottom, 26)
+                .padding(.horizontal, 21)
+                .padding(.top, 12)
+                .padding(.bottom, 20)
 
             VStack(spacing: 6) {
                 ForEach(MainSection.allCases) { section in
@@ -88,9 +88,9 @@ private struct SidebarView: View {
             }
             .padding(.horizontal, 14)
 
-            Spacer(minLength: 20)
+            Spacer(minLength: 10)
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 streakCard
                 menubarHint
                 Text("树枝 v1.0.0 · 仅保存在本机")
@@ -98,10 +98,10 @@ private struct SidebarView: View {
                     .foregroundStyle(Palette.inkTertiary)
                     .padding(.horizontal, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 18)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
         }
-        .frame(width: 208)
+        .frame(width: 196)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Palette.sidebar)
         .overlay(alignment: .trailing) {

@@ -369,9 +369,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // MARK: Main window
 
+    private static let mainWindowMinSize = NSSize(width: 760, height: 520)
+    private static let mainWindowDefaultSize = NSSize(width: 1080, height: 720)
+
     private func makeMainWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1120, height: 740),
+            contentRect: NSRect(origin: .zero, size: Self.mainWindowDefaultSize),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -380,7 +383,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 1020, height: 680)
         window.tabbingMode = .disallowed
         window.collectionBehavior = [.fullScreenPrimary]
         window.backgroundColor = NSColor(name: nil) { appearance in
@@ -394,12 +396,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 .environmentObject(store)
                 .environmentObject(commands)
         )
+        // Prevent SwiftUI ScrollView / ideal content sizes from overriding
+        // NSWindow's minSize or expanding the window off-screen.
+        host.sizingOptions = []
         window.contentView = host
+        window.minSize = Self.mainWindowMinSize
+        window.contentMinSize = Self.mainWindowMinSize
 
         window.setFrameAutosaveName("ShuzhiMainWindow")
         if !window.setFrameUsingName("ShuzhiMainWindow") {
             window.center()
         }
+        clampWindowFrameToVisibleScreen(window)
         return window
     }
 
@@ -408,10 +416,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if mainWindow == nil {
             mainWindow = makeMainWindow()
         }
+        if let mainWindow, !mainWindow.styleMask.contains(.fullScreen) {
+            clampWindowFrameToVisibleScreen(mainWindow)
+        }
         NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps: true)
         mainWindow?.deminiaturize(nil)
         mainWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        if let mainWindow, !mainWindow.styleMask.contains(.fullScreen) {
+            clampWindowFrameToVisibleScreen(mainWindow)
+        }
+    }
+
+    /// Ensures a restored window frame never exceeds the current screen's
+    /// visible area or hides its resize edges below the Dock / off-screen.
+    private func clampWindowFrameToVisibleScreen(_ window: NSWindow) {
+        guard let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let visible = screen.visibleFrame
+        guard visible.width > 100, visible.height > 100 else { return }
+
+        var frame = window.frame
+        let original = frame
+        let maxW = visible.width
+        let maxH = visible.height
+        let minW = min(Self.mainWindowMinSize.width, maxW)
+        let minH = min(Self.mainWindowMinSize.height, maxH)
+
+        // If a previous session saved an oversized height/width (e.g. taller
+        // than the display), shrink back to a comfortable default margin so
+        // all four edges and corners are immediately reachable with the mouse.
+        if frame.height > maxH {
+            frame.size.height = min(Self.mainWindowDefaultSize.height, max(minH, maxH - 48))
+        }
+        if frame.width > maxW {
+            frame.size.width = min(Self.mainWindowDefaultSize.width, max(minW, maxW - 48))
+        }
+
+        frame.size.width = min(max(frame.size.width, minW), maxW)
+        frame.size.height = min(max(frame.size.height, minH), maxH)
+        frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.size.width)
+        frame.origin.y = min(max(frame.origin.y, visible.minY), visible.maxY - frame.size.height)
+
+        if frame != original {
+            window.setFrame(frame, display: window.isVisible)
+            window.saveFrame(usingName: "ShuzhiMainWindow")
+        }
     }
 
     // MARK: Store observation / chrome
