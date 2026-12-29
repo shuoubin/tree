@@ -295,6 +295,258 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Notes, Diary & Mood
+
+public enum NoteKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case idea
+    case diary
+    case mood
+    case review
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .idea: return "想法灵感"
+        case .diary: return "每日日记"
+        case .mood: return "心情随笔"
+        case .review: return "专注复盘"
+        }
+    }
+
+    public var shortTitle: String {
+        switch self {
+        case .idea: return "想法"
+        case .diary: return "日记"
+        case .mood: return "心情"
+        case .review: return "复盘"
+        }
+    }
+
+    public var icon: String {
+        switch self {
+        case .idea: return "lightbulb.fill"
+        case .diary: return "book.closed.fill"
+        case .mood: return "sun.haze.fill"
+        case .review: return "leaf.fill"
+        }
+    }
+}
+
+public enum NoteMood: String, Codable, CaseIterable, Identifiable, Sendable {
+    case calm
+    case happy
+    case energized
+    case focused
+    case thoughtful
+    case tired
+    case low
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .calm: return "平静"
+        case .happy: return "愉悦"
+        case .energized: return "充实"
+        case .focused: return "专注"
+        case .thoughtful: return "思索"
+        case .tired: return "疲惫"
+        case .low: return "低落"
+        }
+    }
+
+    public var emoji: String {
+        switch self {
+        case .calm: return "🌱"
+        case .happy: return "☀️"
+        case .energized: return "🔥"
+        case .focused: return "🌿"
+        case .thoughtful: return "💭"
+        case .tired: return "🌧"
+        case .low: return "🌙"
+        }
+    }
+
+    public var badgeText: String {
+        "\(emoji) \(label)"
+    }
+}
+
+public struct NoteChecklistItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var text: String
+    public var isChecked: Bool
+
+    public init(id: UUID = UUID(), text: String = "", isChecked: Bool = false) {
+        self.id = id
+        self.text = text
+        self.isChecked = isChecked
+    }
+}
+
+public struct NoteFolder: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var createdAt: Date
+
+    public init(id: UUID = UUID(), name: String, createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+    }
+}
+
+public struct NoteItem: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var title: String
+    public var body: String
+    public var kind: NoteKind
+    public var mood: NoteMood?
+    public var folderID: UUID?
+    public var checklist: [NoteChecklistItem]
+    public var isPinned: Bool
+    public var isTrashed: Bool
+    public var trashedAt: Date?
+    /// Logical calendar date this note/diary entry belongs to.
+    public var entryDate: Date
+    public var createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        title: String = "",
+        body: String = "",
+        kind: NoteKind = .idea,
+        mood: NoteMood? = nil,
+        folderID: UUID? = nil,
+        checklist: [NoteChecklistItem] = [],
+        isPinned: Bool = false,
+        isTrashed: Bool = false,
+        trashedAt: Date? = nil,
+        entryDate: Date? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.kind = kind
+        self.mood = mood
+        self.folderID = folderID
+        self.checklist = checklist
+        self.isPinned = isPinned
+        self.isTrashed = isTrashed
+        self.trashedAt = trashedAt
+        self.entryDate = entryDate ?? createdAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt ?? createdAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, body, kind, mood, folderID, checklist
+        case isPinned, isTrashed, trashedAt, entryDate, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        kind = try c.decodeIfPresent(NoteKind.self, forKey: .kind) ?? .idea
+        mood = try c.decodeIfPresent(NoteMood.self, forKey: .mood)
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        checklist = try c.decodeIfPresent([NoteChecklistItem].self, forKey: .checklist) ?? []
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        isTrashed = try c.decodeIfPresent(Bool.self, forKey: .isTrashed) ?? false
+        trashedAt = try c.decodeIfPresent(Date.self, forKey: .trashedAt)
+        let created = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        createdAt = created
+        entryDate = try c.decodeIfPresent(Date.self, forKey: .entryDate) ?? created
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? created
+    }
+
+    /// Mimics macOS Notes: falls back to the first non-empty body/checklist line when title is blank.
+    public var displayTitle: String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty {
+            return cleanTitle
+        }
+        if let firstBodyLine = body
+            .split(whereSeparator: \.isNewline)
+            .map({ $0.trimmingCharacters(in: .whitespaces) })
+            .first(where: { !$0.isEmpty }) {
+            return String(firstBodyLine.prefix(48))
+        }
+        if let firstCheck = checklist.first(where: { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            return String(firstCheck.text.prefix(48))
+        }
+        return "新建\(kind.shortTitle)"
+    }
+
+    /// Second-line preview shown in list/gallery cards, similar to macOS Notes.
+    public var previewSnippet: String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lines = body
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let bodyLines = cleanTitle.isEmpty ? Array(lines.dropFirst()) : lines
+        if let line = bodyLines.first {
+            return String(line.prefix(90))
+        }
+        if !checklist.isEmpty {
+            let done = checklist.filter(\.isChecked).count
+            let firstItem = checklist.first?.text.trimmingCharacters(in: .whitespaces) ?? ""
+            return firstItem.isEmpty ? "清单 \(done)/\(checklist.count)" : "\(done)/\(checklist.count) · \(firstItem)"
+        }
+        return "暂无附加文本"
+    }
+
+    public var characterCount: Int {
+        let combined = title + body + checklist.map(\.text).joined()
+        return combined.filter { !$0.isWhitespace && !$0.isNewline }.count
+    }
+
+    /// Extracts inline `#标签` tokens while ignoring Markdown `# Heading` lines.
+    public var extractedTags: [String] {
+        let source = title + "\n" + body
+        var result: [String] = []
+        var seen = Set<String>()
+        let chars = Array(source)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "#" {
+                let prevIsBoundary = (i == 0) || chars[i - 1].isWhitespace || chars[i - 1].isNewline || chars[i - 1].isPunctuation
+                let prevIsHash = (i > 0 && chars[i - 1] == "#")
+                if prevIsBoundary && !prevIsHash {
+                    var j = i + 1
+                    while j < chars.count {
+                        let ch = chars[j]
+                        if ch.isLetter || ch.isNumber || ch == "_" || ch == "-" {
+                            j += 1
+                        } else {
+                            break
+                        }
+                    }
+                    if j > i + 1 {
+                        let token = String(chars[(i + 1)..<min(j, i + 25)])
+                        let key = token.lowercased()
+                        if !seen.contains(key) {
+                            seen.insert(key)
+                            result.append(token)
+                        }
+                        i = j
+                        continue
+                    }
+                }
+            }
+            i += 1
+        }
+        return result
+    }
+}
+
 // MARK: - Persistence envelope
 
 public struct PersistedState: Codable, Sendable {
@@ -304,6 +556,8 @@ public struct PersistedState: Codable, Sendable {
     public var settings: AppSettings
     public var timer: TimerState
     public var selectedTaskID: UUID?
+    public var notes: [NoteItem]
+    public var noteFolders: [NoteFolder]
 
     public init(
         schemaVersion: Int = 1,
@@ -311,7 +565,9 @@ public struct PersistedState: Codable, Sendable {
         records: [FocusRecord],
         settings: AppSettings,
         timer: TimerState,
-        selectedTaskID: UUID?
+        selectedTaskID: UUID?,
+        notes: [NoteItem] = [],
+        noteFolders: [NoteFolder] = []
     ) {
         self.schemaVersion = schemaVersion
         self.tasks = tasks
@@ -319,10 +575,12 @@ public struct PersistedState: Codable, Sendable {
         self.settings = settings
         self.timer = timer
         self.selectedTaskID = selectedTaskID
+        self.notes = notes
+        self.noteFolders = noteFolders
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, tasks, records, settings, timer, selectedTaskID
+        case schemaVersion, tasks, records, settings, timer, selectedTaskID, notes, noteFolders
     }
 
     public init(from decoder: Decoder) throws {
@@ -333,6 +591,8 @@ public struct PersistedState: Codable, Sendable {
         settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
         timer = try c.decodeIfPresent(TimerState.self, forKey: .timer) ?? TimerState()
         selectedTaskID = try c.decodeIfPresent(UUID.self, forKey: .selectedTaskID)
+        notes = try c.decodeIfPresent([NoteItem].self, forKey: .notes) ?? []
+        noteFolders = try c.decodeIfPresent([NoteFolder].self, forKey: .noteFolders) ?? []
     }
 }
 

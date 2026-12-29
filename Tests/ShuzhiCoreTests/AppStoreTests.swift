@@ -516,6 +516,68 @@ struct AppStoreTests {
         #expect(decoded.scheduledMinutesOfDay == nil)
     }
 
+    @Test func notesDiaryMoodTagsChecklistFoldersAndTrash() {
+        let storage = InMemoryStateStore()
+        let store = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
+
+        let task = makeTask(store, "阅读设计文档", estimate: 2)
+        _ = store.startFocus(taskID: task.id, at: base)
+        store.tick(at: base.addingTimeInterval(1501))
+
+        // 1. Folder & idea note with inline #tags (ignoring Markdown # Heading)
+        let folder = store.createNoteFolder(name: "阅读笔记", at: base)!
+        let idea = store.createNote(
+            title: "",
+            body: "# 一级标题不应算标签\n突然想到可以用日历联动备忘录 #灵感 #阅读2026",
+            kind: .idea,
+            mood: .thoughtful,
+            folderID: folder.id,
+            entryDate: base,
+            at: base
+        )
+        #expect(idea.displayTitle == "# 一级标题不应算标签")
+        #expect(idea.extractedTags == ["灵感", "阅读2026"])
+        #expect(store.allNoteTags.contains("灵感"))
+        #expect(store.allNoteTags.contains("阅读2026"))
+
+        // 2. Checklist items
+        let c1 = store.addNoteChecklistItem(idea.id, text: "整理第一章摘要", at: base)!
+        _ = store.addNoteChecklistItem(idea.id, text: "补充示例代码", at: base)
+        store.toggleNoteChecklistItem(idea.id, itemID: c1.id, at: base)
+        #expect(store.notes.first(where: { $0.id == idea.id })?.checklist.first?.isChecked == true)
+
+        // 3. Daily diary creation with focus summary & idempotent open
+        let diary = store.openOrCreateDiary(for: base, includeFocusSummary: true, at: base.addingTimeInterval(10))
+        #expect(diary.kind == .diary)
+        #expect(diary.body.contains("阅读设计文档"))
+        let sameDiary = store.openOrCreateDiary(for: base, includeFocusSummary: false, at: base.addingTimeInterval(20))
+        #expect(sameDiary.id == diary.id)
+
+        store.setNoteMood(diary.id, mood: .happy, at: base.addingTimeInterval(30))
+        #expect(store.primaryMood(on: base) == .happy)
+
+        // 4. Pinning, soft trash, restore, folder deletion & persistence
+        store.toggleNotePin(idea.id)
+        #expect(store.activeNotes.first?.id == idea.id)
+
+        store.trashNote(idea.id, at: base.addingTimeInterval(40))
+        #expect(store.activeNotes.count == 1)
+        #expect(store.trashedNotes.count == 1)
+
+        store.restoreNote(idea.id, at: base.addingTimeInterval(50))
+        #expect(store.activeNotes.count == 2)
+        #expect(store.trashedNotes.isEmpty)
+
+        store.deleteNoteFolder(folder.id)
+        #expect(store.noteFolders.isEmpty)
+        #expect(store.notes.first(where: { $0.id == idea.id })?.folderID == nil)
+
+        // Reload from storage
+        let reloaded = AppStore(storage: storage, tickerEnabled: false, launchDate: base)
+        #expect(reloaded.activeNotes.count == 2)
+        #expect(reloaded.primaryMood(on: base) == .happy)
+    }
+
     @Test func settingsAreClamped() {
         let (store, dir) = makeStore()
         defer { cleanup(dir) }

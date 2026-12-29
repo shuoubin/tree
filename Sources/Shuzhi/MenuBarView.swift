@@ -6,6 +6,11 @@ struct MenuBarView: View {
     @EnvironmentObject private var commands: AppCommands
 
     @State private var showTimerSettings = false
+    @State private var showQuickNote = false
+    @State private var quickNoteKind: NoteKind = .idea
+    @State private var quickNoteMood: NoteMood?
+    @State private var quickNoteTitle = ""
+    @State private var quickNoteBody = ""
     @State private var showQuickAdd = false
     @State private var newTaskTitle = ""
     @State private var newTaskEstimate = 1
@@ -17,6 +22,8 @@ struct MenuBarView: View {
         Group {
             if showTimerSettings {
                 timerSettingsContent
+            } else if showQuickNote {
+                quickNoteContent
             } else {
                 mainContent
             }
@@ -25,6 +32,7 @@ struct MenuBarView: View {
         .frame(width: 372, height: 620, alignment: .top)
         .background(Palette.paper)
         .animation(.easeInOut(duration: 0.16), value: showTimerSettings)
+        .animation(.easeInOut(duration: 0.16), value: showQuickNote)
     }
 
     private var mainContent: some View {
@@ -87,6 +95,15 @@ struct MenuBarView: View {
                     .foregroundStyle(Palette.inkSecondary)
             }
             Spacer()
+            CircleIconButton(systemName: "square.and.pencil", size: 30, help: "速记想法、日记与心情") {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    quickNoteTitle = ""
+                    quickNoteBody = ""
+                    quickNoteMood = nil
+                    quickNoteKind = .idea
+                    showQuickNote = true
+                }
+            }
             CircleIconButton(systemName: "macwindow", size: 30, help: "打开主窗口") {
                 commands.showMain(.today)
             }
@@ -746,6 +763,171 @@ struct MenuBarView: View {
         )
     }
 
+    // MARK: Quick Note & Mood capture inside popover
+
+    private var canSaveQuickNote: Bool {
+        !quickNoteTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !quickNoteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || quickNoteMood != nil
+    }
+
+    private var quickNoteContent: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 10) {
+                CircleIconButton(systemName: "chevron.left", size: 30, help: "返回") {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showQuickNote = false
+                    }
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("随手速记")
+                        .font(.app(16, .bold))
+                        .foregroundStyle(Palette.ink)
+                    Text("专注时不打断思路，快速记下想法或心情")
+                        .font(.app(10.5, .medium))
+                        .foregroundStyle(Palette.inkSecondary)
+                }
+                Spacer()
+                CircleIconButton(systemName: "note.text", size: 30, help: "打开备忘录") {
+                    showQuickNote = false
+                    commands.showNotes()
+                }
+            }
+            .frame(height: 34)
+
+            HStack(spacing: 5) {
+                ForEach(NoteKind.allCases) { kind in
+                    let active = (quickNoteKind == kind)
+                    Button {
+                        quickNoteKind = kind
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: kind.icon)
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(kind.shortTitle)
+                                .font(.app(11, active ? .bold : .semibold))
+                        }
+                        .foregroundStyle(active ? Palette.accentStrong : Palette.inkSecondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(
+                            Capsule().fill(active ? Palette.accentSoft : Palette.card)
+                        )
+                        .overlay(
+                            Capsule().stroke(active ? Palette.accent.opacity(0.25) : Palette.line, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(NoteMood.allCases) { mood in
+                        let active = (quickNoteMood == mood)
+                        Button {
+                            quickNoteMood = active ? nil : mood
+                        } label: {
+                            Text(mood.badgeText)
+                                .font(.app(10.5, active ? .bold : .medium))
+                                .foregroundStyle(active ? Palette.accentStrong : Palette.inkSecondary)
+                                .padding(.horizontal, 8)
+                                .frame(height: 25)
+                                .background(Capsule().fill(active ? Palette.accentSoft : Palette.card))
+                                .overlay(
+                                    Capsule().stroke(active ? Palette.accent.opacity(0.3) : Palette.line, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("标题（可选）…", text: $quickNoteTitle)
+                    .textFieldStyle(.plain)
+                    .font(.app(14.5, .bold))
+                    .foregroundStyle(Palette.ink)
+
+                Divider().overlay(Palette.line.opacity(0.7))
+
+                ZStack(alignment: .topLeading) {
+                    if quickNoteBody.isEmpty {
+                        Text("写下此刻闪现的念头、日记片段或情绪…\n支持输入 #标签 自动归类。")
+                            .font(.app(12.5, .regular))
+                            .foregroundStyle(Palette.inkTertiary)
+                            .lineSpacing(4)
+                            .padding(.top, 5)
+                            .padding(.leading, 4)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: $quickNoteBody)
+                        .font(.app(13, .regular))
+                        .foregroundStyle(Palette.ink)
+                        .lineSpacing(4)
+                        .scrollContentBackground(.hidden)
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .padding(13)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Palette.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(Palette.line.opacity(0.85), lineWidth: 1)
+            )
+
+            HStack(spacing: 8) {
+                Button("在备忘录中继续写") {
+                    let saved = saveQuickNoteEntry()
+                    showQuickNote = false
+                    commands.showNotes(selecting: saved?.id)
+                }
+                .buttonStyle(PillButtonStyle(
+                    fill: Palette.cardSoft,
+                    foreground: Palette.inkSecondary,
+                    height: 38,
+                    fontSize: 12.5,
+                    stroke: Palette.line
+                ))
+
+                Button("保存速记") {
+                    _ = saveQuickNoteEntry()
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showQuickNote = false
+                    }
+                }
+                .buttonStyle(PillButtonStyle(
+                    fill: canSaveQuickNote ? Palette.accent : Palette.inkTertiary.opacity(0.4),
+                    foreground: Color.white,
+                    height: 38,
+                    fontSize: 13
+                ))
+                .disabled(!canSaveQuickNote)
+            }
+        }
+    }
+
+    @discardableResult
+    private func saveQuickNoteEntry() -> NoteItem? {
+        guard canSaveQuickNote else { return nil }
+        let fallbackTitle = (quickNoteTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && quickNoteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && quickNoteMood != nil)
+            ? "心情记录 · \(quickNoteMood!.badgeText)"
+            : quickNoteTitle
+        return store.createNote(
+            title: fallbackTitle,
+            body: quickNoteBody,
+            kind: quickNoteKind,
+            mood: quickNoteMood,
+            entryDate: store.now
+        )
+    }
+
     // MARK: Footer
 
     private var footer: some View {
@@ -765,6 +947,9 @@ struct MenuBarView: View {
                 }
                 Button("打开日历") {
                     commands.showCalendar(on: Date())
+                }
+                Button("打开备忘录") {
+                    commands.showNotes()
                 }
                 Button("计时设置") {
                     withAnimation(.easeInOut(duration: 0.16)) {

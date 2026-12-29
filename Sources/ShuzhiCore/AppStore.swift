@@ -10,6 +10,8 @@ import Combine
 public final class AppStore: ObservableObject {
     @Published public private(set) var tasks: [TaskItem] = []
     @Published public private(set) var records: [FocusRecord] = []
+    @Published public private(set) var notes: [NoteItem] = []
+    @Published public private(set) var noteFolders: [NoteFolder] = []
     @Published public private(set) var settings: AppSettings = AppSettings()
     @Published public private(set) var timer: TimerState = TimerState()
     @Published public private(set) var selectedTaskID: UUID?
@@ -53,6 +55,8 @@ public final class AppStore: ObservableObject {
 
         tasks = loaded?.tasks ?? []
         records = loaded?.records ?? []
+        notes = loaded?.notes ?? []
+        noteFolders = loaded?.noteFolders ?? []
         settings = loaded?.settings ?? AppSettings()
         timer = loaded?.timer ?? TimerState()
         selectedTaskID = loaded?.selectedTaskID
@@ -112,6 +116,8 @@ public final class AppStore: ObservableObject {
             now = current
             tasks = loaded?.tasks ?? []
             records = loaded?.records ?? []
+            notes = loaded?.notes ?? []
+            noteFolders = loaded?.noteFolders ?? []
             settings = loaded?.settings ?? AppSettings()
             timer = loaded?.timer ?? TimerState()
             selectedTaskID = loaded?.selectedTaskID
@@ -131,7 +137,9 @@ public final class AppStore: ObservableObject {
             records: records,
             settings: settings,
             timer: timer,
-            selectedTaskID: selectedTaskID
+            selectedTaskID: selectedTaskID,
+            notes: notes,
+            noteFolders: noteFolders
         )
         do {
             try storage.save(state)
@@ -833,5 +841,266 @@ public final class AppStore: ObservableObject {
 
     private func clampedBranchMinutes(_ minutes: Int) -> Int {
         min(180, max(1, minutes))
+    }
+
+    // MARK: - Notes, Diary & Mood
+
+    @discardableResult
+    public func createNote(
+        title: String = "",
+        body: String = "",
+        kind: NoteKind = .idea,
+        mood: NoteMood? = nil,
+        folderID: UUID? = nil,
+        checklist: [NoteChecklistItem] = [],
+        isPinned: Bool = false,
+        entryDate: Date? = nil,
+        at date: Date = Date()
+    ) -> NoteItem {
+        let note = NoteItem(
+            title: String(title.prefix(120)),
+            body: body,
+            kind: kind,
+            mood: mood,
+            folderID: folderID,
+            checklist: checklist,
+            isPinned: isPinned,
+            entryDate: entryDate ?? date,
+            createdAt: date,
+            updatedAt: date
+        )
+        notes.insert(note, at: 0)
+        save()
+        return note
+    }
+
+    /// Opens an existing diary entry for the given calendar day or creates a fresh one.
+    @discardableResult
+    public func openOrCreateDiary(
+        for date: Date,
+        includeFocusSummary: Bool = false,
+        at timestamp: Date = Date()
+    ) -> NoteItem {
+        if let existing = activeNotes.first(where: {
+            $0.kind == .diary && calendar.isDate($0.entryDate, inSameDayAs: date)
+        }) {
+            return existing
+        }
+        let dateLabel = date.formatted(.dateTime.month(.wide).day().weekday(.wide).locale(Locale(identifier: "zh_CN")))
+        let initialBody = includeFocusSummary ? focusSummaryText(for: date) : ""
+        return createNote(
+            title: "\(dateLabel) 日记",
+            body: initialBody,
+            kind: .diary,
+            entryDate: date,
+            at: timestamp
+        )
+    }
+
+    public func updateNoteTitle(_ id: UUID, title: String, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        let limited = String(title.prefix(120))
+        guard notes[index].title != limited else { return }
+        notes[index].title = limited
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func updateNoteBody(_ id: UUID, body: String, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].body != body else { return }
+        notes[index].body = body
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func setNoteKind(_ id: UUID, kind: NoteKind, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].kind != kind else { return }
+        notes[index].kind = kind
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func setNoteMood(_ id: UUID, mood: NoteMood?, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].mood != mood else { return }
+        notes[index].mood = mood
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func setNoteFolder(_ id: UUID, folderID: UUID?, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        guard notes[index].folderID != folderID else { return }
+        notes[index].folderID = folderID
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func setNoteEntryDate(_ id: UUID, entryDate: Date, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].entryDate = entryDate
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func toggleNotePin(_ id: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].isPinned.toggle()
+        save()
+    }
+
+    // MARK: Note checklist operations
+
+    @discardableResult
+    public func addNoteChecklistItem(_ noteID: UUID, text: String = "", at date: Date = Date()) -> NoteChecklistItem? {
+        guard let index = notes.firstIndex(where: { $0.id == noteID }) else { return nil }
+        let item = NoteChecklistItem(text: text)
+        notes[index].checklist.append(item)
+        notes[index].updatedAt = date
+        save()
+        return item
+    }
+
+    public func toggleNoteChecklistItem(_ noteID: UUID, itemID: UUID, at date: Date = Date()) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == noteID }),
+              let cIdx = notes[nIdx].checklist.firstIndex(where: { $0.id == itemID }) else { return }
+        notes[nIdx].checklist[cIdx].isChecked.toggle()
+        notes[nIdx].updatedAt = date
+        save()
+    }
+
+    public func updateNoteChecklistItem(_ noteID: UUID, itemID: UUID, text: String, at date: Date = Date()) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == noteID }),
+              let cIdx = notes[nIdx].checklist.firstIndex(where: { $0.id == itemID }) else { return }
+        guard notes[nIdx].checklist[cIdx].text != text else { return }
+        notes[nIdx].checklist[cIdx].text = text
+        notes[nIdx].updatedAt = date
+        save()
+    }
+
+    public func removeNoteChecklistItem(_ noteID: UUID, itemID: UUID, at date: Date = Date()) {
+        guard let nIdx = notes.firstIndex(where: { $0.id == noteID }) else { return }
+        notes[nIdx].checklist.removeAll { $0.id == itemID }
+        notes[nIdx].updatedAt = date
+        save()
+    }
+
+    // MARK: Trash & folders
+
+    public func trashNote(_ id: UUID, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].isTrashed = true
+        notes[index].isPinned = false
+        notes[index].trashedAt = date
+        save()
+    }
+
+    public func restoreNote(_ id: UUID, at date: Date = Date()) {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return }
+        notes[index].isTrashed = false
+        notes[index].trashedAt = nil
+        notes[index].updatedAt = date
+        save()
+    }
+
+    public func deleteNotePermanently(_ id: UUID) {
+        notes.removeAll { $0.id == id }
+        save()
+    }
+
+    public func emptyNoteTrash() {
+        notes.removeAll { $0.isTrashed }
+        save()
+    }
+
+    @discardableResult
+    public func createNoteFolder(name: String, at date: Date = Date()) -> NoteFolder? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        let folder = NoteFolder(name: String(clean.prefix(32)), createdAt: date)
+        noteFolders.append(folder)
+        save()
+        return folder
+    }
+
+    public func renameNoteFolder(_ id: UUID, to name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let index = noteFolders.firstIndex(where: { $0.id == id }) else { return }
+        noteFolders[index].name = String(clean.prefix(32))
+        save()
+    }
+
+    public func deleteNoteFolder(_ id: UUID) {
+        noteFolders.removeAll { $0.id == id }
+        for index in notes.indices where notes[index].folderID == id {
+            notes[index].folderID = nil
+        }
+        save()
+    }
+
+    // MARK: Note queries & daily summary
+
+    public var activeNotes: [NoteItem] {
+        notes
+            .filter { !$0.isTrashed }
+            .sorted { lhs, rhs in
+                if lhs.isPinned != rhs.isPinned { return lhs.isPinned && !rhs.isPinned }
+                return lhs.updatedAt > rhs.updatedAt
+            }
+    }
+
+    public var trashedNotes: [NoteItem] {
+        notes
+            .filter(\.isTrashed)
+            .sorted { ($0.trashedAt ?? $0.updatedAt) > ($1.trashedAt ?? $1.updatedAt) }
+    }
+
+    public var allNoteTags: [String] {
+        var counts: [String: (display: String, count: Int)] = [:]
+        for note in activeNotes {
+            for tag in note.extractedTags {
+                let key = tag.lowercased()
+                if let existing = counts[key] {
+                    counts[key] = (existing.display, existing.count + 1)
+                } else {
+                    counts[key] = (tag, 1)
+                }
+            }
+        }
+        return counts.values
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.display < rhs.display
+            }
+            .map(\.display)
+    }
+
+    public func notes(on date: Date) -> [NoteItem] {
+        activeNotes.filter { calendar.isDate($0.entryDate, inSameDayAs: date) }
+    }
+
+    public func primaryMood(on date: Date) -> NoteMood? {
+        let dayNotes = notes(on: date)
+        if let diaryMood = dayNotes.first(where: { $0.kind == .diary && $0.mood != nil })?.mood {
+            return diaryMood
+        }
+        return dayNotes.compactMap(\.mood).first
+    }
+
+    /// Generates a concise focus/task summary block for inserting into a diary or review note.
+    public func focusSummaryText(for date: Date) -> String {
+        let mins = focusSeconds(on: date) / 60
+        let branches = completedBranches(on: date)
+        let dayTasks = tasks(on: date)
+        var lines: [String] = [
+            "【生长小结】专注 \(mins) 分钟 · 完成 \(branches) 枝"
+        ]
+        for task in dayTasks {
+            let mark = task.isCompleted ? "✓" : "○"
+            lines.append("\(mark) \(task.title)（\(task.completedPomodoros)/\(task.estimatedPomodoros) 枝）")
+        }
+        return lines.joined(separator: "\n")
     }
 }

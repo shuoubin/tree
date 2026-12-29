@@ -15,6 +15,8 @@ struct MainView: View {
                         TodayView()
                     case .calendar:
                         CalendarView()
+                    case .notes:
+                        NotesView()
                     case .stats:
                         StatsView()
                     case .settings:

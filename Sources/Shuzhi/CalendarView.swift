@@ -579,10 +579,64 @@ struct CalendarView: View {
                 .scrollIndicators(.hidden)
                 .frame(maxHeight: .infinity)
             }
+
+            Divider().overlay(Palette.line.opacity(0.8))
+            dayDiaryAndMoodBar
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardSurface(radius: 20)
+    }
+
+    private var dayDiaryAndMoodBar: some View {
+        let dayNotes = store.notes(on: selectedDate)
+        let mood = store.primaryMood(on: selectedDate)
+        return HStack(spacing: 7) {
+            if let mood {
+                Text(mood.badgeText)
+                    .font(.app(10.5, .bold))
+                    .foregroundStyle(Palette.accentStrong)
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(Capsule().fill(Palette.accentSoft))
+            } else {
+                Image(systemName: "note.text")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.accent)
+            }
+
+            if dayNotes.isEmpty {
+                Text("暂无当日日记")
+                    .font(.app(11, .medium))
+                    .foregroundStyle(Palette.inkSecondary)
+                    .lineLimit(1)
+            } else {
+                Button {
+                    commands.showNotes(selecting: dayNotes.first?.id)
+                } label: {
+                    Text("\(dayNotes.count) 篇备忘 · \(dayNotes.first?.displayTitle ?? "")")
+                        .font(.app(11, .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer(minLength: 2)
+
+            Button {
+                let diary = store.openOrCreateDiary(for: selectedDate, includeFocusSummary: true)
+                commands.showNotes(selecting: diary.id)
+            } label: {
+                Text(dayNotes.contains(where: { $0.kind == .diary }) ? "看日记" : "写日记")
+                    .font(.app(10.5, .bold))
+                    .foregroundStyle(Palette.accentStrong)
+                    .padding(.horizontal, 8)
+                    .frame(height: 22)
+                    .background(Capsule().fill(Palette.accentSoft))
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private func daySidebarTaskRow(_ task: TaskItem, isPastDay: Bool) -> some View {
@@ -763,6 +817,7 @@ struct CalendarView: View {
         let isSelected = isoCalendar.isDate(day, inSameDayAs: selectedDate)
         let seconds = store.focusSeconds(on: day)
         let dayTasks = store.tasks(on: day)
+        let dayMood = store.primaryMood(on: day)
         let dayNumber = isoCalendar.component(.day, from: day)
 
         return VStack(alignment: .leading, spacing: 4) {
@@ -775,6 +830,12 @@ struct CalendarView: View {
                     .background(
                         Capsule().fill(isToday ? Palette.accent : Color.clear)
                     )
+
+                if let dayMood {
+                    Text(dayMood.emoji)
+                        .font(.system(size: 11))
+                        .help("心情：\(dayMood.label)")
+                }
 
                 Spacer(minLength: 2)
 

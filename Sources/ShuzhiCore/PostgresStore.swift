@@ -351,5 +351,16 @@ public final class PostgresStore: StateStorage {
         to_timestamp((r->>'endedAt')::double precision) AS ended_at
     FROM tree_state, jsonb_array_elements(tree_state.payload->'records') AS r
     WHERE tree_state.id = 1;
+    CREATE OR REPLACE VIEW tree_notes AS
+    SELECT
+        (n->>'title') AS title,
+        (n->>'kind') AS kind,
+        (n->>'mood') AS mood,
+        COALESCE((n->>'isPinned')::boolean, false) AS is_pinned,
+        COALESCE((n->>'isTrashed')::boolean, false) AS is_trashed,
+        to_timestamp((n->>'entryDate')::double precision) AS entry_date,
+        to_timestamp((n->>'updatedAt')::double precision) AS updated_at
+    FROM tree_state, jsonb_array_elements(COALESCE(tree_state.payload->'notes', '[]'::jsonb)) AS n
+    WHERE tree_state.id = 1;
     """
 }
