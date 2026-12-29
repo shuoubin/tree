@@ -114,7 +114,7 @@ private struct SidebarView: View {
             VStack(alignment: .leading, spacing: 12) {
                 streakCard
                 menubarHint
-                Text("树枝 v1.0.0 · 仅保存在本机")
+                Text("树枝 v0.0.1 · 仅保存在本机")
                     .font(.app(10.5, .regular))
                     .foregroundStyle(Palette.inkTertiary)
                     .padding(.horizontal, 8)
