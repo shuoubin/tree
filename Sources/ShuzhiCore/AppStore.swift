@@ -204,11 +204,31 @@ public final class AppStore: ObservableObject {
     private func startTicker() {
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.tick(at: Date())
+                self?.handleRealtimeTick()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
+    }
+
+    /// Coalesces 4Hz timer wakes so `@Published var now` only fires when the
+    /// visible 1-second countdown changes, a timer finishes, a minute rolls
+    /// over while idle, or midnight crosses into a new calendar day.
+    private func handleRealtimeTick() {
+        let current = Date()
+        if !calendar.isDate(now, inSameDayAs: current) {
+            tick(at: current)
+            return
+        }
+        if let end = timer.endDate {
+            if current >= end || timer.remaining(at: current) != timer.remaining(at: now) {
+                tick(at: current)
+            }
+            return
+        }
+        if current.timeIntervalSince(now) >= 60 {
+            tick(at: current)
+        }
     }
 
     /// Handles a timer that elapsed while the app was closed, clears stale

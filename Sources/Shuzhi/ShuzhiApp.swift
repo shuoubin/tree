@@ -30,8 +30,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var topTabController: TopTabController?
-    private var topTabShown = false
     private var statusVisibilityReady = false
+    /// True when the full text status item got evicted behind the MacBook notch,
+    /// so we shrink `NSStatusItem` to icon-only before falling back to `TopTabPanel`.
+    private var statusItemAutoCompacted = false
+    private var lastRenderedStatusTitle: String?
+    private var lastRenderedStatusPaused: Bool?
+    private var lastRenderedStatusToolTip: String?
+    private var statusWatchdogTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
     private var timerActivity: NSObjectProtocol?
     private var terminationConfirmed = false
@@ -74,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         setupStoreObservation()
+        setupSystemChromeObservers()
         setupNotifications()
         NotificationCenter.default.addObserver(
             self,
@@ -88,9 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !self.launchWithoutWindow {
                 self.showMainWindow()
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
                 self?.statusVisibilityReady = true
-                self?.updateTopTabVisibility()
+                self?.updateTopTabVisibility(forceReposition: true)
             }
         }
     }
@@ -132,6 +139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        statusWatchdogTimer?.invalidate()
+        statusWatchdogTimer = nil
         notifications.cancelPending()
         if let activity = timerActivity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -139,12 +148,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         store.saveNow()
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     // MARK: Menu bar item
 
     private func setupStatusItem() {
+        if let existing = statusItem {
+            NSStatusBar.system.removeStatusItem(existing)
+            statusItem = nil
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.isVisible = true
         if let button = item.button {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
@@ -152,29 +167,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.imagePosition = .imageLeading
             button.imageHugsTitle = true
             button.toolTip = "树枝"
+            button.image = makeStatusTreeImage()
         }
         statusItem = item
-        refreshStatusItem()
+        lastRenderedStatusTitle = nil
+        lastRenderedStatusPaused = nil
+        lastRenderedStatusToolTip = nil
+        refreshStatusItem(force: true)
     }
 
-    private func refreshStatusItem() {
-        guard let button = statusItem?.button else { return }
-
+    private func makeStatusTreeImage() -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
         let image = NSImage(systemSymbolName: "tree", accessibilityDescription: "树枝")?
             .withSymbolConfiguration(config)
         image?.isTemplate = true
-        button.image = image
+        return image
+    }
 
-        let title = statusTitle()
+    private func refreshStatusItem(force: Bool = false) {
+        if statusItem == nil || statusItem?.button == nil {
+            setupStatusItem()
+            return
+        }
+        guard let item = statusItem, let button = item.button else { return }
+
+        if !item.isVisible {
+            item.isVisible = true
+        }
+        if button.image == nil {
+            button.image = makeStatusTreeImage()
+        }
+
+        let rawTitle = statusTitle()
+        if rawTitle.isEmpty && statusItemAutoCompacted {
+            statusItemAutoCompacted = false
+        }
+        let title = statusItemAutoCompacted ? "" : rawTitle
         let isPaused = store.timer.isPaused
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let color: NSColor = isPaused ? .secondaryLabelColor : .labelColor
-        button.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [.font: font, .foregroundColor: color]
-        )
-        button.toolTip = statusToolTip()
+        let tip = statusToolTip()
+
+        if force || title != lastRenderedStatusTitle || isPaused != lastRenderedStatusPaused {
+            lastRenderedStatusTitle = title
+            lastRenderedStatusPaused = isPaused
+            button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+            if title.isEmpty {
+                button.title = ""
+            } else {
+                let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+                let color: NSColor = isPaused ? .secondaryLabelColor : .labelColor
+                button.attributedTitle = NSAttributedString(
+                    string: title,
+                    attributes: [.font: font, .foregroundColor: color]
+                )
+            }
+        }
+
+        if force || tip != lastRenderedStatusToolTip {
+            lastRenderedStatusToolTip = tip
+            button.toolTip = tip
+        }
     }
 
     private func statusTitle() -> String {
@@ -184,8 +235,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         switch timer.phase {
         case .idle:
-            if settings.showTodayInMenuBar {
-                parts.append("今日 \(store.todayFocusSeconds / 60) 分")
+            let todayMins = store.todayFocusSeconds / 60
+            // Keep idle status item compact (icon-only) when 0 minutes today so
+            // notched MacBook menu bars don't unnecessarily evict the icon.
+            if settings.showTodayInMenuBar && todayMins > 0 {
+                parts.append("今日 \(todayMins) 分")
             }
 
         case .focus:
@@ -429,6 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let mainWindow, !mainWindow.styleMask.contains(.fullScreen) {
             clampWindowFrameToVisibleScreen(mainWindow)
         }
+        recoverMenuBarEntryAfterEnvironmentChange()
     }
 
     /// Ensures a restored window frame never exceeds the current screen's
@@ -505,34 +560,139 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    // MARK: System sleep/wake, display, space & frontmost-app observers
+
+    private func setupSystemChromeObservers() {
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let recoveryEvents: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.activeSpaceDidChangeNotification
+        ]
+        for name in recoveryEvents {
+            wsCenter.addObserver(
+                self,
+                selector: #selector(handleSystemChromeWakeOrSpaceChange(_:)),
+                name: name,
+                object: nil
+            )
+        }
+
+        wsCenter.addObserver(
+            self,
+            selector: #selector(handleFrontmostAppChanged(_:)),
+            name: NSWorkspace.didActivateApplicationNotification,
+            object: nil
+        )
+
+        // Lightweight 5-second watchdog so if macOS WindowServer ever evicts or
+        // occludes the status item when other menu bar apps appear, we immediately
+        // shrink or show the fallback menu bar entry without waiting for a restart.
+        let watchdog = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.ensureStatusItemHealthy()
+                self.updateTopTabVisibility(forceReposition: false)
+            }
+        }
+        RunLoop.main.add(watchdog, forMode: .common)
+        statusWatchdogTimer = watchdog
+    }
+
+    @objc private func handleSystemChromeWakeOrSpaceChange(_ notification: Notification) {
+        recoverMenuBarEntryAfterEnvironmentChange()
+    }
+
+    @objc private func handleFrontmostAppChanged(_ notification: Notification) {
+        topTabController?.refreshLayoutMode(popoverOpen: popover?.isShown == true, force: true)
+        updateTopTabVisibility(forceReposition: false)
+    }
+
+    private func recoverMenuBarEntryAfterEnvironmentChange() {
+        statusItemAutoCompacted = false
+        ensureStatusItemHealthy(recreateIfDetached: true)
+        refreshStatusItem(force: true)
+        updateTopTabVisibility(forceReposition: true)
+
+        // Re-verify after WindowServer finishes re-laying out the menu bar post-wake.
+        for delay in [0.35, 1.2] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                self.ensureStatusItemHealthy(recreateIfDetached: true)
+                self.refreshStatusItem(force: true)
+                self.updateTopTabVisibility(forceReposition: true)
+            }
+        }
+    }
+
+    private func ensureStatusItemHealthy(recreateIfDetached: Bool = false) {
+        if statusItem == nil || statusItem?.button == nil {
+            setupStatusItem()
+            return
+        }
+        if statusItem?.isVisible == false {
+            statusItem?.isVisible = true
+        }
+        if recreateIfDetached, statusItem?.button?.window == nil {
+            setupStatusItem()
+        }
+    }
+
     // MARK: Fallback when the system hides the status item
 
     private func isStatusItemActuallyVisible() -> Bool {
-        guard let window = statusItem?.button?.window else { return false }
-        guard window.isVisible, let screen = window.screen ?? NSScreen.main else { return false }
-        // On a notched Mac the menu bar is split in two. When there is no room
-        // on the right, macOS parks extra items on the left, under the app
-        // menus. A genuinely visible status item sits in the right half.
-        let inRightHalf = window.frame.midX > screen.frame.midX - 20
-        let onScreen = window.frame.intersects(screen.frame)
-        return inRightHalf && onScreen
+        guard let item = statusItem, item.isVisible,
+              let button = item.button,
+              let window = button.window else { return false }
+        guard window.isVisible, window.frame.width >= 8 else { return false }
+        // macOS marks status item windows pushed under the camera notch or
+        // clipped out of the menu bar as non-visible in `occlusionState`.
+        if !window.occlusionState.contains(.visible) {
+            return false
+        }
+        guard let screen = window.screen ?? NSScreen.main ?? NSScreen.screens.first else {
+            return false
+        }
+        guard window.frame.intersects(screen.frame) else { return false }
+
+        // On notched MacBooks (`auxiliaryTopRightArea` non-nil), status items are
+        // ONLY visible when they sit completely to the right of the camera housing.
+        if let rightArea = screen.auxiliaryTopRightArea, rightArea.width > 0 {
+            return window.frame.minX >= rightArea.minX - 2 && window.frame.maxX <= rightArea.maxX + 4
+        }
+
+        return window.frame.minX >= screen.frame.minX && window.frame.maxX <= screen.frame.maxX + 4
     }
 
-    private func updateTopTabVisibility() {
+    private func updateTopTabVisibility(forceReposition: Bool = false) {
         guard statusVisibilityReady else { return }
-        let hidden = !isStatusItemActuallyVisible()
+
+        let visible = isStatusItemActuallyVisible()
+
+        // Stage 1 self-rescue: if our status item was evicted ONLY because its text
+        // ("今日 XX 分" / countdown) made it too wide for the right menu bar, shrink
+        // it to the 26pt tree icon first so it can stay in the native right status bar!
+        if !visible && !statusItemAutoCompacted && !statusTitle().isEmpty {
+            statusItemAutoCompacted = true
+            refreshStatusItem(force: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.updateTopTabVisibility(forceReposition: forceReposition)
+            }
+            return
+        }
+
+        let hidden = !visible
         if commands.statusItemHidden != hidden {
             commands.statusItemHidden = hidden
         }
         let shouldShow = hidden && store.settings.showTopTabWhenMenuBarFull
-        if shouldShow != topTabShown {
-            topTabShown = shouldShow
-            topTabController?.updateVisibility(shouldShow)
+        topTabController?.updateVisibility(shouldShow, forceReposition: forceReposition)
+        if shouldShow {
+            topTabController?.refreshLayoutMode(popoverOpen: popover?.isShown == true)
         }
-        topTabController?.refreshLayoutMode(popoverOpen: popover?.isShown == true)
         if ProcessInfo.processInfo.environment["SHUZHI_DEBUG_STATUS"] != nil {
             let frame = statusItem?.button?.window?.frame ?? .zero
-            fputs("[status] hidden=\(hidden) topTab=\(topTabShown) frame=\(frame)\n", stderr)
+            fputs("[status] hidden=\(hidden) compacted=\(statusItemAutoCompacted) topTab=\(shouldShow) frame=\(frame)\n", stderr)
         }
     }
 

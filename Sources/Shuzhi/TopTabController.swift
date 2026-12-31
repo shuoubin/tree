@@ -30,8 +30,10 @@ final class TopTabController: NSObject {
     private let commands: AppCommands
     private var panel: TopTabPanel?
     private let layoutModel = TopTabLayoutModel()
-    private let fullSize = NSSize(width: 244, height: 30)
-    private let compactSize = NSSize(width: 34, height: 30)
+    private let fullSize = NSSize(width: 244, height: 28)
+    private let compactSize = NSSize(width: 36, height: 28)
+    private var lastMeasuredFrontmostPID: pid_t = -1
+    private var cachedFrontmostMenuEndX: CGFloat?
 
     init(store: AppStore, commands: AppCommands) {
         self.store = store
@@ -46,27 +48,39 @@ final class TopTabController: NSObject {
         layoutModel.isCompact ? compactSize : fullSize
     }
 
-    func updateVisibility(_ show: Bool) {
+    func updateVisibility(_ show: Bool, forceReposition: Bool = false) {
         if show {
-            if panel == nil {
+            let created = (panel == nil)
+            if created {
                 createPanel()
             }
             guard let panel else { return }
-            resizePanelIfNeeded()
-            position(panel)
-            panel.orderFrontRegardless()
+            let targetScreen = NSScreen.main ?? NSScreen.screens.first
+            let needsOrderFront = created || forceReposition || !panel.isVisible || panel.screen !== targetScreen
+            if needsOrderFront {
+                resizePanelIfNeeded()
+                position(panel)
+                panel.orderFrontRegardless()
+            }
         } else {
-            panel?.orderOut(nil)
+            if panel?.isVisible == true {
+                panel?.orderOut(nil)
+            }
         }
     }
 
     /// Chooses between the full plan/time/control entry and a small tree icon.
     /// With Accessibility permission the frontmost app's own menu bar is
-    /// measured exactly. Without it, conservative menu widths measured on this
-    /// Mac are used; unknown apps stay compact instead of guessing.
-    func refreshLayoutMode(popoverOpen: Bool) {
+    /// measured when the frontmost app changes. Without it, conservative menu
+    /// widths measured on this Mac are used; unknown apps stay compact.
+    func refreshLayoutMode(popoverOpen: Bool, force: Bool = false) {
         guard !popoverOpen else { return }
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+        if force || frontPID != lastMeasuredFrontmostPID {
+            lastMeasuredFrontmostPID = frontPID
+            cachedFrontmostMenuEndX = measuredFrontmostMenuEndX()
+        }
         let compact = shouldUseCompactLayout(on: screen)
         guard compact != layoutModel.isCompact else { return }
         layoutModel.isCompact = compact
@@ -85,9 +99,9 @@ final class TopTabController: NSObject {
         )
         panel.isFloatingPanel = false
         panel.becomesKeyOnlyIfNeeded = true
-        // Above the menu bar background, exactly like a real status item.
+        // Above the menu bar background, stationary across Spaces, Show Desktop & Mission Control.
         panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -156,7 +170,7 @@ final class TopTabController: NSObject {
         let menuEndX: CGFloat
         if frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             menuEndX = 0
-        } else if let measured = measuredFrontmostMenuEndX() {
+        } else if let measured = cachedFrontmostMenuEndX {
             menuEndX = measured
         } else if let bundle = frontmost?.bundleIdentifier, let hint = Self.menuWidthHints[bundle] {
             menuEndX = hint
@@ -243,33 +257,43 @@ struct TopTabView: View {
                 fullEntry
             }
         }
-        .frame(width: layout.isCompact ? 34 : 244, height: 30, alignment: .leading)
+        .frame(width: layout.isCompact ? 36 : 244, height: 28, alignment: .leading)
         .animation(.easeOut(duration: 0.15), value: layout.isCompact)
+    }
+
+    /// Adaptive forest pill ensures the icon & countdown remain crisp on BOTH
+    /// bright white/light wallpapers and dark menu bars.
+    private var pillFill: Color {
+        Color(hex: 0x193829).opacity(hoveringMain ? 0.94 : 0.84)
     }
 
     /// Full entry: plan name / remaining time + action icons.
     private var fullEntry: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Button {
                 commands.togglePopoverFromTopTab?()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "tree")
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                     Text(label)
-                        .font(.app(12, .semibold))
+                        .font(.app(11.5, .semibold))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.78)
                 }
                 .foregroundStyle(Color.white)
-                .padding(.horizontal, 6)
-                .frame(height: 26)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(hoveringMain ? 0.18 : 0))
+                    Capsule(style: .continuous)
+                        .fill(pillFill)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { hoveringMain = $0 }
@@ -284,25 +308,29 @@ struct TopTabView: View {
     }
 
     /// Small fallback icon shown when the left menu-bar area is occupied by the
-    /// current app's own menus. Still inside the menu bar, never a desktop window.
+    /// current app's own menus. High-contrast capsule keeps it visible on any wallpaper.
     private var compactEntry: some View {
         Button {
             commands.togglePopoverFromTopTab?()
         } label: {
             Image(systemName: "tree")
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(Color.white)
-                .frame(width: 26, height: 26)
+                .frame(width: 28, height: 22)
                 .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.white.opacity(hoveringMain ? 0.20 : 0))
+                    Capsule(style: .continuous)
+                        .fill(pillFill)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    Capsule(style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .contentShape(Capsule(style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hoveringMain = $0 }
         .help("\(label) · 点击打开专注面板")
-        .frame(width: 34, height: 30)
+        .frame(width: 36, height: 28)
     }
 
     @ViewBuilder
@@ -356,11 +384,14 @@ struct TopTabView: View {
     ) -> some View {
         Button(action: perform) {
             Image(systemName: systemName)
-                .font(.system(size: 10.5, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(Color.white)
                 .frame(width: 22, height: 22)
                 .background(
-                    Circle().fill(Color.white.opacity(hoveringAction == action ? 0.30 : 0.15))
+                    Circle().fill(Color(hex: 0x193829).opacity(hoveringAction == action ? 0.94 : 0.82))
+                )
+                .overlay(
+                    Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.8)
                 )
                 .contentShape(Circle())
         }
