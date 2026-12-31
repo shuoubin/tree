@@ -30,8 +30,8 @@ final class TopTabController: NSObject {
     private let commands: AppCommands
     private var panel: TopTabPanel?
     private let layoutModel = TopTabLayoutModel()
-    private let fullSize = NSSize(width: 244, height: 28)
-    private let compactSize = NSSize(width: 36, height: 28)
+    private let fullSize = NSSize(width: 244, height: 30)
+    private let compactSize = NSSize(width: 34, height: 30)
     private var lastMeasuredFrontmostPID: pid_t = -1
     private var cachedFrontmostMenuEndX: CGFloat?
 
@@ -257,43 +257,33 @@ struct TopTabView: View {
                 fullEntry
             }
         }
-        .frame(width: layout.isCompact ? 36 : 244, height: 28, alignment: .leading)
+        .frame(width: layout.isCompact ? 34 : 244, height: 30, alignment: .leading)
         .animation(.easeOut(duration: 0.15), value: layout.isCompact)
-    }
-
-    /// Adaptive forest pill ensures the icon & countdown remain crisp on BOTH
-    /// bright white/light wallpapers and dark menu bars.
-    private var pillFill: Color {
-        Color(hex: 0x193829).opacity(hoveringMain ? 0.94 : 0.84)
     }
 
     /// Full entry: plan name / remaining time + action icons.
     private var fullEntry: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Button {
                 commands.togglePopoverFromTopTab?()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "tree")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .semibold))
                     Text(label)
-                        .font(.app(11.5, .semibold))
+                        .font(.app(12, .semibold))
                         .monospacedDigit()
                         .lineLimit(1)
                         .minimumScaleFactor(0.78)
                 }
                 .foregroundStyle(Color.white)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
+                .padding(.horizontal, 6)
+                .frame(height: 26)
                 .background(
-                    Capsule(style: .continuous)
-                        .fill(pillFill)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(hoveringMain ? 0.18 : 0))
                 )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
-                )
-                .contentShape(Capsule(style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
             .onHover { hoveringMain = $0 }
@@ -308,29 +298,25 @@ struct TopTabView: View {
     }
 
     /// Small fallback icon shown when the left menu-bar area is occupied by the
-    /// current app's own menus. High-contrast capsule keeps it visible on any wallpaper.
+    /// current app's own menus. Still inside the menu bar, never a desktop window.
     private var compactEntry: some View {
         Button {
             commands.togglePopoverFromTopTab?()
         } label: {
             Image(systemName: "tree")
-                .font(.system(size: 12.5, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(Color.white)
-                .frame(width: 28, height: 22)
+                .frame(width: 26, height: 26)
                 .background(
-                    Capsule(style: .continuous)
-                        .fill(pillFill)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.white.opacity(hoveringMain ? 0.20 : 0))
                 )
-                .overlay(
-                    Capsule(style: .continuous)
-                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
-                )
-                .contentShape(Capsule(style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hoveringMain = $0 }
         .help("\(label) · 点击打开专注面板")
-        .frame(width: 36, height: 28)
+        .frame(width: 34, height: 30)
     }
 
     @ViewBuilder
@@ -384,14 +370,11 @@ struct TopTabView: View {
     ) -> some View {
         Button(action: perform) {
             Image(systemName: systemName)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 10.5, weight: .bold))
                 .foregroundStyle(Color.white)
                 .frame(width: 22, height: 22)
                 .background(
-                    Circle().fill(Color(hex: 0x193829).opacity(hoveringAction == action ? 0.94 : 0.82))
-                )
-                .overlay(
-                    Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                    Circle().fill(Color.white.opacity(hoveringAction == action ? 0.30 : 0.15))
                 )
                 .contentShape(Circle())
         }
