@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Combine
+import CoreGraphics
 import ApplicationServices
 import ShuzhiCore
 
@@ -99,9 +100,9 @@ final class TopTabController: NSObject {
         )
         panel.isFloatingPanel = false
         panel.becomesKeyOnlyIfNeeded = true
-        // Above the menu bar background, stationary across Spaces, Show Desktop & Mission Control.
+        // Above the menu bar background on normal Desktop Spaces, never joining Fullscreen Spaces.
         panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -156,6 +157,55 @@ final class TopTabController: NSObject {
             )
         }
         panel.setFrameOrigin(origin)
+    }
+
+    /// Detects whether `screen` is currently displaying a macOS Fullscreen Space
+    /// (such as Bilibili HTML5 fullscreen video in Chrome/Safari), a borderless
+    /// fullscreen player/game, or an auto-hidden system menu bar.
+    static func isFullscreenOrMenuBarHidden(on screen: NSScreen) -> Bool {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let screenCGMinX = screen.frame.minX
+        let screenCGMaxX = screen.frame.maxX
+        let screenCGMinY = primaryHeight - screen.frame.maxY
+        let screenW = screen.frame.width
+        let screenH = screen.frame.height
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let menuBarLayer = Int(CGWindowLevelForKey(.mainMenuWindow))
+
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+
+        var hasVisibleMenuBar = false
+        var hasDesktopSpaceWindow = false
+        var hasBorderlessFullscreenApp = false
+
+        for w in list {
+            let owner = w[kCGWindowOwnerName as String] as? String ?? ""
+            let layer = w[kCGWindowLayer as String] as? Int ?? 0
+            let alpha = w[kCGWindowAlpha as String] as? Double ?? 1.0
+            let pid = w[kCGWindowOwnerPID as String] as? Int32 ?? 0
+            guard let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict) else { continue }
+
+            let midX = rect.midX
+            let onThisScreenHorizontally = midX >= screenCGMinX && midX <= screenCGMaxX
+            guard onThisScreenHorizontally else { continue }
+
+            if owner == "Window Server" && layer == menuBarLayer {
+                if alpha > 0.1 && rect.height >= 18 && rect.minY >= screenCGMinY - 2 && rect.minY <= screenCGMinY + 6 {
+                    hasVisibleMenuBar = true
+                }
+            } else if layer < -2_147_483_000 && owner != "Window Server" {
+                hasDesktopSpaceWindow = true
+            } else if layer >= 0 && layer < menuBarLayer && alpha > 0.05 && pid != myPID && owner != "Window Server" {
+                if rect.width >= screenW - 2 && rect.height >= screenH - 2 && rect.minY <= screenCGMinY + 2 {
+                    hasBorderlessFullscreenApp = true
+                }
+            }
+        }
+
+        return !hasVisibleMenuBar || !hasDesktopSpaceWindow || hasBorderlessFullscreenApp
     }
 
     private func shouldUseCompactLayout(on screen: NSScreen) -> Bool {

@@ -564,19 +564,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func setupSystemChromeObservers() {
         let wsCenter = NSWorkspace.shared.notificationCenter
-        let recoveryEvents: [NSNotification.Name] = [
-            NSWorkspace.didWakeNotification,
-            NSWorkspace.screensDidWakeNotification,
-            NSWorkspace.activeSpaceDidChangeNotification
-        ]
-        for name in recoveryEvents {
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
             wsCenter.addObserver(
                 self,
-                selector: #selector(handleSystemChromeWakeOrSpaceChange(_:)),
+                selector: #selector(handleSystemChromeWake(_:)),
                 name: name,
                 object: nil
             )
         }
+
+        wsCenter.addObserver(
+            self,
+            selector: #selector(handleActiveSpaceChanged(_:)),
+            name: NSWorkspace.activeSpaceDidChangeNotification,
+            object: nil
+        )
 
         wsCenter.addObserver(
             self,
@@ -585,10 +587,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             object: nil
         )
 
-        // Lightweight 5-second watchdog so if macOS WindowServer ever evicts or
-        // occludes the status item when other menu bar apps appear, we immediately
-        // shrink or show the fallback menu bar entry without waiting for a restart.
-        let watchdog = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
+        // Sub-second lightweight check (<0.8ms) so entering/exiting in-window
+        // video fullscreen or menu-bar auto-hide hides/restores the top entry immediately.
+        let watchdog = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.ensureStatusItemHealthy()
@@ -599,8 +600,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         statusWatchdogTimer = watchdog
     }
 
-    @objc private func handleSystemChromeWakeOrSpaceChange(_ notification: Notification) {
+    @objc private func handleSystemChromeWake(_ notification: Notification) {
         recoverMenuBarEntryAfterEnvironmentChange()
+    }
+
+    @objc private func handleActiveSpaceChanged(_ notification: Notification) {
+        updateTopTabVisibility(forceReposition: true)
+        for delay in [0.15, 0.45, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.updateTopTabVisibility(forceReposition: true)
+            }
+        }
     }
 
     @objc private func handleFrontmostAppChanged(_ notification: Notification) {
@@ -666,6 +676,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func updateTopTabVisibility(forceReposition: Bool = false) {
         guard statusVisibilityReady else { return }
+
+        // Hide the fallback menu-bar overlay whenever watching fullscreen video
+        // (Fullscreen Space / borderless fullscreen) or when the system menu bar is auto-hidden.
+        if let screen = NSScreen.main ?? NSScreen.screens.first,
+           TopTabController.isFullscreenOrMenuBarHidden(on: screen) {
+            topTabController?.updateVisibility(false)
+            return
+        }
 
         let visible = isStatusItemActuallyVisible()
 
